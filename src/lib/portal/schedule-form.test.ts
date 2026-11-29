@@ -1,7 +1,35 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { laDate, laTime } from "./schedule-rules.ts";
-import { laLocalToIso, scheduleNote, slotProblem } from "./schedule-form.ts";
+import { laLocalToIso, scheduleNote, slotProblem, summarizeTicketSchedules } from "./schedule-form.ts";
+
+function visit(ticketId: number | null, laDay: string, laStart: string, status = "scheduled", technicians: string[] = []) {
+  return { ticketId, laDay, laStart, laEnd: "", startsAt: `${laDay}T${laStart}:00-08:00`, status, technicians };
+}
+
+test("ticket schedule summary: next upcoming slot, upcoming count, last past day", () => {
+  const today = "2026-12-01";
+  const summary = summarizeTicketSchedules(
+    [
+      visit(7, "2026-12-05", "13:00", "scheduled", ["Earl"]),
+      visit(7, "2026-12-03", "09:00", "en_route", ["Yossi"]),
+      visit(7, "2026-11-20", "10:00", "done"),
+      visit(7, "2026-12-02", "08:00", "cancelled"),
+      visit(8, "2026-11-28", "10:00", "scheduled"),
+      visit(9, "2026-12-01", "16:00", "done"),
+      visit(null, "2026-12-04", "10:00"),
+    ],
+    today,
+  );
+  assert.deepEqual(summary[7], { next: { day: "2026-12-03", start: "09:00", end: "", technicians: ["Yossi"] }, upcoming: 2, lastDay: "2026-11-20" });
+  assert.deepEqual(summary[8], { next: null, upcoming: 0, lastDay: "2026-11-28" });
+  assert.deepEqual(summary[9], { next: null, upcoming: 0, lastDay: "2026-12-01" });
+  assert.equal(Object.keys(summary).length, 3);
+});
+
+test("a ticket whose only slots are cancelled has no summary", () => {
+  assert.deepEqual(summarizeTicketSchedules([visit(5, "2026-12-09", "09:00", "cancelled")], "2026-12-01"), {});
+});
 
 test("LA wall-clock time becomes an exact ISO instant (standard time, UTC-8)", () => {
   const iso = laLocalToIso("2026-12-03", "09:00");

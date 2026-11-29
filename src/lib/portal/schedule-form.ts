@@ -39,7 +39,35 @@ export function slotProblem(startsAt: string, endsAt: string): string {
   return "";
 }
 
-export type NoteSlot = { title: string; startsAt: string; endsAt: string; technicians: string[]; siteAddress: string; by: string };
+export type TicketScheduleSummary = {
+  /** Earliest slot from today on that isn't done or cancelled. */
+  next: { day: string; start: string; end: string; technicians: string[] } | null;
+  upcoming: number;
+  /** Latest LA day of a past or done slot ("" when none). */
+  lastDay: string;
+};
+
+type SummaryVisit = { ticketId?: number | null; laDay: string; laStart: string; laEnd: string; startsAt: string; status: string; technicians: string[] };
+
+/** Per-ticket schedule state for the tickets list. Cancelled slots are ignored. */
+export function summarizeTicketSchedules(visits: SummaryVisit[], today: string): Record<number, TicketScheduleSummary> {
+  const out: Record<number, TicketScheduleSummary> = {};
+  const sorted = visits.slice().sort((a, b) => toMs(a.startsAt) - toMs(b.startsAt));
+  for (const visit of sorted) {
+    if (!visit.ticketId || visit.status === "cancelled") continue;
+    const entry = (out[visit.ticketId] ??= { next: null, upcoming: 0, lastDay: "" });
+    const upcoming = visit.laDay >= today && visit.status !== "done";
+    if (upcoming) {
+      entry.upcoming += 1;
+      entry.next ??= { day: visit.laDay, start: visit.laStart, end: visit.laEnd, technicians: visit.technicians };
+    } else if (visit.laDay > entry.lastDay) {
+      entry.lastDay = visit.laDay;
+    }
+  }
+  return out;
+}
+
+export type NoteSlot ={ title: string; startsAt: string; endsAt: string; technicians: string[]; siteAddress: string; by: string };
 
 function laDayLabel(iso: string) {
   const parts = new Intl.DateTimeFormat("en-US", { timeZone: SCHEDULE_TIMEZONE, weekday: "short", month: "short", day: "numeric", year: "numeric" }).formatToParts(new Date(toMs(iso)));

@@ -5,7 +5,7 @@ import { enqueueJob } from "./commerce";
 import { readZendesk, zendesk } from "./api";
 import { syncSheet } from "./sheets-sync";
 import { canReadOperations, canWriteOperations, isCustomer } from "./roles";
-import { scheduleNote, slotProblem } from "./schedule-form";
+import { scheduleNote, slotProblem, summarizeTicketSchedules, type TicketScheduleSummary } from "./schedule-form";
 import {
   SCHEDULE_TIMEZONE,
   detectConflicts,
@@ -201,6 +201,16 @@ export const getTicketSchedule = createServerFn({ method: "GET" })
     const me = await actor(sql, context.userId);
     const visits = (await loadSlots(sql)).filter((visit) => visit.ticketId === data && visit.status !== "cancelled");
     return { visits, canWrite: canWriteOperations(me.role) };
+  });
+
+/** Schedule state of every ticket that has slots, keyed by portal ticket id (tickets list). */
+export const listTicketScheduleSummary = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }): Promise<{ byTicket: Record<number, TicketScheduleSummary>; canWrite: boolean; today: string }> => {
+    const sql = await getSql();
+    const me = await actor(sql, context.userId);
+    const today = laDate(new Date().toISOString());
+    return { byTicket: summarizeTicketSchedules(await loadSlots(sql), today), canWrite: canWriteOperations(me.role), today };
   });
 
 /** Names to offer as technicians: active staff plus anyone already scheduled. */
