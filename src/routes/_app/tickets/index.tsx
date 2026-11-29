@@ -1,8 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { useState } from "react";
 import { listTickets } from "@/lib/portal/api";
 import { ago, day } from "@/lib/portal/format";
+import { listTicketScheduleSummary } from "@/lib/portal/schedule";
+import { newDraft, type ScheduleDraft } from "@/lib/portal/schedule-drafts";
+import { laDate } from "@/lib/portal/schedule-rules";
 import { ticketSearch } from "@/lib/portal/ticket-search";
+import type { Ticket } from "@/lib/portal/types";
+import { ScheduleEventDialog } from "@/components/schedule-event-dialog";
+import { TicketScheduleStatus } from "@/components/ticket-schedule-status";
 import { ErrorNote, Loading, PageHeader, Select, StatusBadge, ViewSwitch, useViewMode } from "@/components/ui";
 
 const VIEWS = ["", "Pending Projects", "Pending Orders", "Need Invoice"];
@@ -46,6 +53,20 @@ export function TicketsPage() {
   });
 
   const [layout, setLayout] = useViewMode("mts-tickets-view");
+  // Schedule state per ticket; hidden entirely for roles without operations access.
+  const schedules = useQuery({ queryKey: ["ticket-schedule", "summary"], queryFn: () => listTicketScheduleSummary(), retry: false });
+  const [scheduleFilter, setScheduleFilter] = useState<"" | "scheduled" | "unscheduled">("");
+  const [draft, setDraft] = useState<ScheduleDraft | null>(null);
+  const showSchedule = Boolean(schedules.data);
+  const canSchedule = Boolean(schedules.data?.canWrite);
+  const summaryOf = (ticket: Ticket) => schedules.data?.byTicket[ticket.id];
+  const scheduleTicket = (ticket: Ticket) =>
+    setDraft(newDraft(schedules.data?.today ?? laDate(new Date().toISOString()), { id: ticket.id, zendeskId: ticket.zendeskId, subject: ticket.subject }));
+  const tickets = (query.data?.tickets ?? []).filter((ticket) => {
+    if (!showSchedule || !scheduleFilter) return true;
+    const scheduled = Boolean(summaryOf(ticket)?.next);
+    return scheduleFilter === "scheduled" ? scheduled : !scheduled;
+  });
 
   function setSearch(partial: Partial<typeof search>) {
     void navigate({ to: ".", search: { ...search, ...partial } } as never);
@@ -77,7 +98,7 @@ export function TicketsPage() {
       </div>
       <ViewSwitch mode={layout} onChange={setLayout} />
       </div>
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+      <div className={showSchedule ? "grid gap-2 sm:grid-cols-2 lg:grid-cols-5" : "grid gap-2 sm:grid-cols-2 lg:grid-cols-4"}>
         <Select value={search.status} onChange={(event) => setSearch({ status: event.target.value })} aria-label="Status">
           <option value="unresolved">Unresolved</option>
           <option value="new">New</option>
@@ -106,37 +127,48 @@ export function TicketsPage() {
             <option key={assignee}>{assignee}</option>
           ))}
         </Select>
+        {showSchedule ? (
+          <Select value={scheduleFilter} onChange={(event) => setScheduleFilter(event.target.value as typeof scheduleFilter)} aria-label="Schedule">
+            <option value="">Any schedule</option>
+            <option value="scheduled">Scheduled</option>
+            <option value="unscheduled">Not scheduled</option>
+          </Select>
+        ) : null}
       </div>
       {query.isPending ? <Loading /> : null}
       {query.isError ? <ErrorNote message={query.error.message} /> : null}
       {query.data ? (
         layout === "grid" ? (
           <div className="grid justify-items-center gap-3 sm:grid-cols-2 sm:justify-items-stretch xl:grid-cols-3">
-            {query.data.tickets.length === 0 ? <p className="text-sm text-muted sm:col-span-2 xl:col-span-3">No tickets match this view.</p> : null}
-            {query.data.tickets.map((ticket) => (
-              <Link key={ticket.id} to="/tickets/$ticketId" params={{ ticketId: String(ticket.id) }} className="grid w-full max-w-md justify-items-center gap-2 rounded-2xl border border-line bg-surface p-4 text-center sm:max-w-none sm:justify-items-start sm:text-left">
-                <StatusBadge value={ticket.status} />
-                <p className="font-semibold">{ticket.subject}</p>
-                <p className="text-xs text-muted">{ticket.organizationName || "No company"} · {ticket.assignee || "Unassigned"}</p>
-                <p className="text-xs text-muted">{ticket.zendeskId ? `#${ticket.zendeskId}` : `P-${ticket.id}`} · {ago(ticket.updatedAt)}</p>
-              </Link>
+            {tickets.length === 0 ? <p className="text-sm text-muted sm:col-span-2 xl:col-span-3">No tickets match this view.</p> : null}
+            {tickets.map((ticket) => (
+              <div key={ticket.id} className="grid w-full max-w-md content-start gap-3 rounded-2xl border border-line bg-surface p-4 sm:max-w-none">
+                <Link to="/tickets/$ticketId" params={{ ticketId: String(ticket.id) }} className="grid justify-items-center gap-2 text-center sm:justify-items-start sm:text-left">
+                  <StatusBadge value={ticket.status} />
+                  <p className="font-semibold">{ticket.subject}</p>
+                  <p className="text-xs text-muted">{ticket.organizationName || "No company"} · {ticket.assignee || "Unassigned"}</p>
+                  <p className="text-xs text-muted">{ticket.zendeskId ? `#${ticket.zendeskId}` : `P-${ticket.id}`} · {ago(ticket.updatedAt)}</p>
+                </Link>
+                {showSchedule ? <TicketScheduleStatus summary={summaryOf(ticket)} canWrite={canSchedule} onSchedule={() => scheduleTicket(ticket)} align="center" /> : null}
+              </div>
             ))}
           </div>
         ) : (
         <>
         <ul className="grid gap-2 md:hidden">
-          {query.data.tickets.map((ticket) => (
-            <li key={ticket.id}>
-              <Link to="/tickets/$ticketId" params={{ ticketId: String(ticket.id) }} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-3">
+          {tickets.map((ticket) => (
+            <li key={ticket.id} className="grid gap-2 rounded-2xl border border-line bg-surface px-4 py-3">
+              <Link to="/tickets/$ticketId" params={{ ticketId: String(ticket.id) }} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
                 <span>
                   <span className="block font-semibold">{ticket.subject}</span>
                   <span className="mt-0.5 block text-xs text-muted">{ticket.organizationName || "No company"} · {ago(ticket.updatedAt)}</span>
                 </span>
                 <StatusBadge value={ticket.status} />
               </Link>
+              {showSchedule ? <TicketScheduleStatus summary={summaryOf(ticket)} canWrite={canSchedule} onSchedule={() => scheduleTicket(ticket)} /> : null}
             </li>
           ))}
-          {query.data.tickets.length === 0 ? <li className="py-6 text-center text-sm text-muted">No tickets match this view.</li> : null}
+          {tickets.length === 0 ? <li className="py-6 text-center text-sm text-muted">No tickets match this view.</li> : null}
         </ul>
         <div className="hidden overflow-x-auto rounded-2xl border border-line bg-surface md:block">
           <table className="w-full min-w-[72rem] text-left text-sm">
@@ -153,17 +185,18 @@ export function TicketsPage() {
                 <th className="px-4 py-3 font-medium">Type</th>
                 <th className="px-4 py-3 font-medium">Priority</th>
                 <th className="px-4 py-3 font-medium">Status</th>
+                {showSchedule ? <th className="px-4 py-3 font-medium">Schedule</th> : null}
               </tr>
             </thead>
             <tbody>
-              {query.data.tickets.length === 0 ? (
+              {tickets.length === 0 ? (
                 <tr>
-                  <td className="stack-empty px-4 py-8 text-muted" colSpan={11}>
+                  <td className="stack-empty px-4 py-8 text-muted" colSpan={showSchedule ? 12 : 11}>
                     No tickets match this view.
                   </td>
                 </tr>
               ) : null}
-              {query.data.tickets.map((ticket) => (
+              {tickets.map((ticket) => (
                 <tr key={ticket.id} className="border-t border-line">
                   <td className="px-4 py-3 font-mono text-xs" data-label="ID">{ticket.zendeskId ? `#${ticket.zendeskId}` : `P-${ticket.id}`}</td>
                   <td className="px-4 py-3" data-label="Subject">
@@ -186,6 +219,11 @@ export function TicketsPage() {
                   <td className="px-4 py-3" data-label="Status">
                     <StatusBadge value={ticket.status} />
                   </td>
+                  {showSchedule ? (
+                    <td className="px-4 py-3" data-label="Schedule">
+                      <TicketScheduleStatus summary={summaryOf(ticket)} canWrite={canSchedule} onSchedule={() => scheduleTicket(ticket)} />
+                    </td>
+                  ) : null}
                 </tr>
               ))}
             </tbody>
@@ -194,6 +232,7 @@ export function TicketsPage() {
         </>
         )
       ) : null}
+      <ScheduleEventDialog draft={draft} onClose={() => setDraft(null)} lockTicket />
     </div>
   );
 }
