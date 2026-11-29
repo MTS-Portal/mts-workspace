@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Calendar, CalendarCheck, CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, Clock, FolderKanban, Inbox, LayoutGrid, List, MapPin, Ticket, UserPlus, Users, Wrench } from "lucide-react";
 import { Badge, Button } from "@/components/ui";
 import type { ScheduledVisit } from "@/lib/portal/schedule";
@@ -55,12 +55,22 @@ function monthGrid(year: number, month0: number): string[] {
 }
 function weekGrid(isoDay: string): string[] { const dow = dowOf(isoDay); const start = addDays(isoDay, -dow); return Array.from({ length: 7 }, (_, i) => addDays(start, i)); }
 
+/** A schedule card that becomes a button when the page can open entries. */
+function EntryCard({ visit, onSelectEvent, className, children }: { visit: ScheduledVisit; onSelectEvent?: (v: ScheduledVisit) => void; className: string; children: ReactNode }) {
+  if (!onSelectEvent) return <div className={className}>{children}</div>;
+  return (
+    <button type="button" onClick={() => onSelectEvent(visit)} className={`${className} block w-full text-left transition hover:border-blue-300 hover:bg-blue-50/40 focus:outline-none focus:ring-2 focus:ring-blue-500`}>
+      {children}
+    </button>
+  );
+}
+
 export function ScheduleCalendar({
-  visits, selectedDay, onSelectDay, todayLA, loading = false, onAddSchedule, title = "Calendar", subtitle,
+  visits, selectedDay, onSelectDay, todayLA, loading = false, onAddSchedule, onSelectEvent, title = "Calendar", subtitle,
   showFilters = true, showQuickActions = true,
 }: {
   visits: ScheduledVisit[]; selectedDay: string; onSelectDay: (day: string) => void; todayLA?: string; loading?: boolean;
-  onAddSchedule?: () => void; title?: string; subtitle?: string; showFilters?: boolean; showQuickActions?: boolean;
+  onAddSchedule?: () => void; onSelectEvent?: (v: ScheduledVisit) => void; title?: string; subtitle?: string; showFilters?: boolean; showQuickActions?: boolean;
 }) {
   const today = todayLA ?? laDate(new Date().toISOString());
   const [mode, setMode] = useState<ViewMode>("month");
@@ -162,12 +172,12 @@ export function ScheduleCalendar({
 
       {/* 2-3. grid / agenda + 9 responsive */}
       {loading ? <CalendarSkeleton /> : mode === "agenda" ? (
-        <AgendaList byDay={byDay} selectedDay={selectedDay} onSelectDay={onSelectDay} />
+        <AgendaList byDay={byDay} selectedDay={selectedDay} onSelectDay={onSelectDay} onSelectEvent={onSelectEvent} />
       ) : (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1fr_20rem]">
           <div className="overflow-hidden rounded-xl border border-line bg-white shadow-sm">
             {mode !== "day" ? <div className="grid grid-cols-7 border-b border-line bg-paper/60">{WEEKDAYS.map((d) => <div key={d} className="px-2 py-2 text-center text-[11px] font-semibold uppercase tracking-wide text-muted sm:text-xs">{d}</div>)}</div> : null}
-            {mode === "day" ? <DayView day={cells[0]} visits={byDay.get(cells[0]) ?? []} /> : (
+            {mode === "day" ? <DayView day={cells[0]} visits={byDay.get(cells[0]) ?? []} onSelectEvent={onSelectEvent} /> : (
               <div className={`grid gap-px bg-line ${mode === "week" ? "grid-cols-1 sm:grid-cols-7" : "grid-cols-7"}`}>
                 {cells.map((day) => { const items = byDay.get(day) ?? []; const inMonth = mode === "week" || day.slice(0, 7) === inMonthLabel; const isToday = day === today; const isSelected = day === selectedDay;
                   return (
@@ -189,7 +199,7 @@ export function ScheduleCalendar({
             )}
           </div>
           {/* responsive: side panel desktop, below tablet/mobile */}
-          <ScheduleDayPanel visits={byDay.get(selectedDay) ?? []} selectedDay={selectedDay} onAddSchedule={onAddSchedule} />
+          <ScheduleDayPanel visits={byDay.get(selectedDay) ?? []} selectedDay={selectedDay} onAddSchedule={onAddSchedule} onSelectEvent={onSelectEvent} />
         </div>
       )}
     </section>
@@ -208,11 +218,11 @@ function Select({ label, value, onChange, options, display }: { label: string; v
   );
 }
 
-function DayView({ day, visits }: { day: string; visits: ScheduledVisit[] }) {
-  return <div className="min-h-[300px] p-3"><h4 className="mb-2 text-sm font-semibold">{WEEKDAYS[dowOf(day)]} {day}</h4><DayAgenda visits={visits} /></div>;
+function DayView({ day, visits, onSelectEvent }: { day: string; visits: ScheduledVisit[]; onSelectEvent?: (v: ScheduledVisit) => void }) {
+  return <div className="min-h-[300px] p-3"><h4 className="mb-2 text-sm font-semibold">{WEEKDAYS[dowOf(day)]} {day}</h4><DayAgenda visits={visits} onSelectEvent={onSelectEvent} /></div>;
 }
 
-function AgendaList({ byDay, selectedDay, onSelectDay }: { byDay: Map<string, ScheduledVisit[]>; selectedDay: string; onSelectDay: (d: string) => void }) {
+function AgendaList({ byDay, selectedDay, onSelectDay, onSelectEvent }: { byDay: Map<string, ScheduledVisit[]>; selectedDay: string; onSelectDay: (d: string) => void; onSelectEvent?: (v: ScheduledVisit) => void }) {
   const days = [...byDay.keys()].sort();
   if (!days.length) return <div className="rounded-xl border border-line bg-white p-6"><EmptyState /></div>;
   return (
@@ -220,14 +230,14 @@ function AgendaList({ byDay, selectedDay, onSelectDay }: { byDay: Map<string, Sc
       {days.map((day) => (
         <div key={day} className={`rounded-xl border border-line bg-white p-3 ${day === selectedDay ? "ring-1 ring-blue-500" : ""}`}>
           <button type="button" className="text-sm font-semibold text-ink" onClick={() => onSelectDay(day)}>{WEEKDAYS[dowOf(day)]} {day}</button>
-          <div className="mt-2"><DayAgenda visits={byDay.get(day) ?? []} /></div>
+          <div className="mt-2"><DayAgenda visits={byDay.get(day) ?? []} onSelectEvent={onSelectEvent} /></div>
         </div>))}
     </div>
   );
 }
 
 // 4. Redesigned selected-date panel
-export function ScheduleDayPanel({ visits, selectedDay, onAddSchedule }: { visits: ScheduledVisit[]; selectedDay: string; onAddSchedule?: () => void }) {
+export function ScheduleDayPanel({ visits, selectedDay, onAddSchedule, onSelectEvent }: { visits: ScheduledVisit[]; selectedDay: string; onAddSchedule?: () => void; onSelectEvent?: (v: ScheduledVisit) => void }) {
   const active = visits.filter((v) => v.status !== "cancelled");
   const techCount = new Set(active.flatMap(techniciansOf)).size;
   const tickets = active.filter((v) => categoryOf(v) === "help_desk").length;
@@ -236,7 +246,10 @@ export function ScheduleDayPanel({ visits, selectedDay, onAddSchedule }: { visit
   const sorted = active.slice().sort((a, b) => a.startsAt.localeCompare(b.startsAt));
   return (
     <aside className="rounded-xl border border-line bg-white p-4 shadow-sm">
-      <div className="flex items-center gap-2"><CalendarCheck className="h-4 w-4 text-blue-600" /><h3 className="text-sm font-semibold text-ink">Schedule details</h3></div>
+      <div className="flex items-center gap-2">
+        <CalendarCheck className="h-4 w-4 text-blue-600" /><h3 className="text-sm font-semibold text-ink">Schedule details</h3>
+        {onAddSchedule ? <button type="button" className="ml-auto inline-flex items-center gap-1 rounded-lg bg-accent px-2 py-1 text-xs font-semibold text-white hover:opacity-90" onClick={() => onAddSchedule()}><CalendarPlus className="h-3.5 w-3.5" /> Add</button> : null}
+      </div>
       <p className="mt-1 text-xs font-medium text-ink">{WEEKDAYS[dowOf(selectedDay)]}, {selectedDay}</p>
       <div className="mt-3 grid grid-cols-2 gap-2">
         <Stat label="Scheduled" value={active.length} /><Stat label="Technicians" value={techCount} />
@@ -247,13 +260,13 @@ export function ScheduleDayPanel({ visits, selectedDay, onAddSchedule }: { visit
           {sorted.map((v) => { const cat = categoryOf(v); const meta = CATEGORY_META[cat]; return (
             <li key={v.id} className="relative">
               <span className={`absolute -left-[15px] top-1.5 h-2 w-2 rounded-full ${meta.dot}`} />
-              <div className="rounded-lg border border-line p-2 text-xs">
+              <EntryCard visit={v} onSelectEvent={onSelectEvent} className="rounded-lg border border-line p-2 text-xs">
                 <div className="flex items-center justify-between gap-2"><span className="truncate font-medium text-ink">{v.title || "(untitled)"}</span><Badge tone={STATUS_TONE[v.status] ?? "neutral"}>{v.status}</Badge></div>
                 <p className="mt-1 flex items-center gap-1 text-muted"><Clock className="h-3 w-3" /> {v.laStart || "—"}–{v.laEnd || ""} · {meta.label}</p>
                 {techniciansOf(v).length ? <p className="mt-0.5 flex items-center gap-1 text-muted"><Users className="h-3 w-3" /> {techniciansOf(v).join(", ")}</p> : null}
                 {v.zendeskId ? <p className="mt-0.5 flex items-center gap-1 text-muted"><Ticket className="h-3 w-3" /> #{v.zendeskId}</p> : null}
                 {v.siteAddress ? <p className="mt-0.5 flex items-center gap-1 text-muted"><MapPin className="h-3 w-3" /> {v.siteAddress}</p> : null}
-              </div>
+              </EntryCard>
             </li>); })}
         </ol>
       )}
@@ -279,16 +292,18 @@ function CalendarSkeleton() {
 }
 
 // ---- Day agenda (preserved; richer) ----
-export function DayAgenda({ visits, onCancel }: { visits: ScheduledVisit[]; onCancel?: (id: number) => void }) {
+export function DayAgenda({ visits, onCancel, onSelectEvent }: { visits: ScheduledVisit[]; onCancel?: (id: number) => void; onSelectEvent?: (v: ScheduledVisit) => void }) {
   if (!visits.length) return <p className="text-sm text-muted">No schedule on this date.</p>;
   return (
     <ul className="grid gap-2">
       {visits.slice().sort((a, b) => a.startsAt.localeCompare(b.startsAt)).map((v) => { const cat = categoryOf(v); const meta = CATEGORY_META[cat]; return (
-        <li key={v.id} className="rounded-lg border border-line p-3 text-sm">
+        <li key={v.id}>
+        <EntryCard visit={v} onSelectEvent={onSelectEvent} className="rounded-lg border border-line p-3 text-sm">
           <div className="flex items-center justify-between gap-2"><span className="flex items-center gap-1.5 font-medium"><span className={`h-2 w-2 rounded-full ${meta.dot}`} /> {v.title || "(untitled)"}</span><Badge tone={STATUS_TONE[v.status] ?? "neutral"}>{v.status}</Badge></div>
           <p className="mt-1 text-xs text-muted"><Clock className="mr-1 inline h-3 w-3" />{v.laStart}–{v.laEnd} · {SCHEDULE_TIMEZONE} · {meta.label}{v.kind ? ` · ${v.kind}` : ""}</p>
           <p className="text-xs text-muted"><Users className="mr-1 inline h-3 w-3" />{techniciansOf(v).join(", ") || "—"}{v.siteAddress ? ` · ${v.siteAddress}` : ""}</p>
           {v.zendeskId ? <p className="text-xs text-muted"><Wrench className="mr-1 inline h-3 w-3" />#{v.zendeskId}</p> : null}
+        </EntryCard>
           {onCancel ? <div className="mt-2"><Button type="button" variant="secondary" size="sm" onClick={() => onCancel(Number(v.id))}>Cancel</Button></div> : null}
         </li>); })}
     </ul>

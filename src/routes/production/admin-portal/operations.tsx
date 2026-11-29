@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import { OperationsDesk } from "@/components/operations-desk";
 import { Panel } from "@/components/ui";
 import { ScheduleCalendar } from "@/components/schedule-calendar";
+import { ScheduleEventDialog } from "@/components/schedule-event-dialog";
+import { draftForEntry, newDraft, type ScheduleDraft } from "@/lib/portal/schedule-drafts";
 import { getCalendarEvents } from "@/lib/portal/schedule";
 import { laDate } from "@/lib/portal/schedule-rules";
 
@@ -19,6 +21,7 @@ function OperationsPage() {
   const todayLA = laDate(new Date().toISOString());
   const [selectedDay, setSelectedDay] = useState(todayLA);
   const [tab, setTab] = useState<OpsTab>("schedule");
+  const [draft, setDraft] = useState<ScheduleDraft | null>(null);
   const visits = useMemo(() => schedule.data ?? [], [schedule.data]);
 
   return (
@@ -37,7 +40,17 @@ function OperationsPage() {
             <h2 className="text-sm font-semibold">Schedule</h2>
             <a className="text-xs text-muted underline" href="/production/admin-portal/calendar">Open full Calendar →</a>
           </div>
-          <ScheduleCalendar visits={visits} selectedDay={selectedDay} onSelectDay={setSelectedDay} todayLA={todayLA} loading={schedule.isLoading} title="Calendar" />
+          <ScheduleCalendar
+            visits={visits}
+            selectedDay={selectedDay}
+            onSelectDay={setSelectedDay}
+            todayLA={todayLA}
+            loading={schedule.isLoading}
+            title="Calendar"
+            onAddSchedule={() => setDraft(newDraft(selectedDay))}
+            onSelectEvent={(visit) => setDraft(draftForEntry(visit, selectedDay))}
+          />
+          <ScheduleEventDialog draft={draft} onClose={() => setDraft(null)} />
         </Panel>
       ) : (
         <div role="tabpanel" aria-label="Operations">
