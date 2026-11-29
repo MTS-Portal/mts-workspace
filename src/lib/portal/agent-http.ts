@@ -1,7 +1,7 @@
 import { getSql, type Sql } from "@/lib/db";
 import { authorizeAgentKey } from "@/lib/portal/agent-keys";
 import { ALTERNATIVE_PORTAL, createAlternativeCheckout, loadAlternativeCreds } from "@/lib/portal/alternative";
-import { ensureDeskOrganization, filePortalTicket, settleNewOrder, syncCustomerTicket } from "@/lib/portal/api";
+import { ensureDeskOrganization, filePortalTicket, removeOrderEverywhere, settleNewOrder, syncCustomerTicket } from "@/lib/portal/api";
 import { setInventory } from "@/lib/portal/commerce";
 import { authorizeOauthToken } from "@/lib/portal/mts-oauth";
 import { unpaidCardStatus, verificationDecision } from "@/lib/portal/security";
@@ -738,8 +738,7 @@ export async function handleAgentRequest(request: Request) {
       if (body.confirm !== true) return json({ error: "Confirm the delete before this order is removed." }, 400);
       const orders = await sql<Row>`select id from orders where id = ${orderId} and (shop_customer_id = ${id} or lower(ship_email) = lower(${email}))`;
       if (!orders[0]) return json({ error: "That order is not on this account." }, 404);
-      await setInventory(sql, orderId, "released");
-      await sql`delete from orders where id = ${orderId}`;
+      await removeOrderEverywhere(sql, orderId);
       return json({ deleted: true, number: `MT-${1000 + orderId}` });
     }
 

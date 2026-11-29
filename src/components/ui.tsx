@@ -162,6 +162,8 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = "Delete",
+  pendingLabel = "Deleting",
+  cancelLabel = "Cancel",
   pending = false,
   onCancel,
   onConfirm,
@@ -170,6 +172,8 @@ export function ConfirmDialog({
   title: string;
   description: string;
   confirmLabel?: string;
+  pendingLabel?: string;
+  cancelLabel?: string;
   pending?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
@@ -178,9 +182,9 @@ export function ConfirmDialog({
     <Modal open={open} onOpenChange={(next) => { if (!next && !pending) onCancel(); }} title={title} description={description}>
       <p className="text-sm text-ink">Are you sure?</p>
       <div className="mt-5 flex flex-wrap justify-end gap-2">
-        <Button type="button" variant="secondary" disabled={pending} onClick={onCancel}>Cancel</Button>
+        <Button type="button" variant="secondary" disabled={pending} onClick={onCancel}>{cancelLabel}</Button>
         <Button type="button" variant="danger" disabled={pending} onClick={onConfirm}>
-          {pending ? "Deleting" : confirmLabel}
+          {pending ? pendingLabel : confirmLabel}
         </Button>
       </div>
     </Modal>

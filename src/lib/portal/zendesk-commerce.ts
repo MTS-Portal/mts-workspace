@@ -21,6 +21,27 @@ function text(value: unknown) {
   return typeof value === "string" ? value.trim() : value == null ? "" : String(value);
 }
 
+/**
+ * Deletes an order's Zendesk copies (the `mts_order` record and its `mts_payment`
+ * record). The portal re-imports `mts_order` records, so a portal order deleted
+ * without its Zendesk record comes back. A record that is already gone counts as
+ * deleted; any other failure on the order record throws so the caller can keep
+ * the portal order. The payment record is best effort.
+ */
+export async function deleteOrderRecords(call: Call, ids: { orderRecordId: string; paymentRecordId: string }) {
+  const gone = (error: unknown) => /\b404\b|not ?found/i.test(error instanceof Error ? error.message : "");
+  if (ids.orderRecordId) {
+    try {
+      await call(`/custom_objects/mts_order/records/${encodeURIComponent(ids.orderRecordId)}`, { method: "DELETE" });
+    } catch (error) {
+      if (!gone(error)) throw error;
+    }
+  }
+  if (ids.paymentRecordId) {
+    await call(`/custom_objects/mts_payment/records/${encodeURIComponent(ids.paymentRecordId)}`, { method: "DELETE" }).catch(() => undefined);
+  }
+}
+
 let ready: Promise<void> | null = null;
 
 async function ignoreConflict(run: () => Promise<unknown>) {

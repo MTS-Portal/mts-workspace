@@ -6,7 +6,7 @@ import { customerCanFill } from "@/lib/portal/zendesk-field-types";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, type Sql } from "@/lib/db";
 import { storeSlug } from "./format";
-import { importDeskOrders, pushBillingAddress, pushOrder, pushProduct, refreshCustomerCatalog, alignCatalog, syncBillingAddress, syncCommerce } from "./zendesk-commerce";
+import { deleteOrderRecords, importDeskOrders, pushBillingAddress, pushOrder, pushProduct, refreshCustomerCatalog, alignCatalog, syncBillingAddress, syncCommerce } from "./zendesk-commerce";
 import { commentIsPublic, unpaidCardStatus, verificationDecision } from "./security";
 import {
   ALTERNATIVE_PORTAL,
@@ -1444,6 +1444,32 @@ async function rememberZendesk(sql: Sql, status: string, error: string, synced: 
 
 function supportConnected(settings: ZSettings) {
   return Boolean(settings.email && settings.apiToken) || Boolean(settings.accessToken) || Boolean(settings.oauthRefreshToken) || Boolean(settings.oauthClientId && settings.oauthClientSecret);
+}
+
+/**
+ * Deletes an order everywhere: its Zendesk records first (the portal re-imports
+ * `mts_order` records, so a portal-only delete comes back), then the portal row
+ * with its items and history. If Zendesk refuses, the portal order is kept.
+ * Returns false when the order does not exist.
+ */
+export async function removeOrderEverywhere(sql: Sql, orderId: number) {
+  const rows = await sql<Row>`select zendesk_order_id, zendesk_payment_id from orders where id = ${orderId} limit 1`;
+  if (!rows[0]) return false;
+  const ids = { orderRecordId: s(rows[0], "zendesk_order_id"), paymentRecordId: s(rows[0], "zendesk_payment_id") };
+  if (ids.orderRecordId || ids.paymentRecordId) {
+    const settings = await readZendesk(sql);
+    if (!supportConnected(settings)) {
+      throw new Error("Zendesk is not connected, so this order can't be removed there and would come back. Nothing was deleted.");
+    }
+    try {
+      await deleteOrderRecords((path, init) => zendesk(settings, path, init), ids);
+    } catch (error) {
+      throw new Error(`Zendesk did not delete this order, so it was kept. ${error instanceof Error ? error.message : ""}`.trim());
+    }
+  }
+  await setInventory(sql, orderId, "released");
+  await sql`delete from orders where id = ${orderId}`;
+  return true;
 }
 
 async function mirrorCommerce(sql: Sql, kind: "product" | "order", id: number) {
@@ -4050,9 +4076,32 @@ export const deleteOrder = createServerFn({ method: "POST" })
     const actor = await loadActor(sql, context.userId);
     assertAdmin(actor);
     const order = await orderById(sql, data, actor);
-    await setInventory(sql, data, "released");
-    await sql`delete from orders where id = ${data}`;
+    await removeOrderEverywhere(sql, data);
     await audit(sql, actor, "Deleted order", order.number, order.organizationName);
+    return { ok: true };
+  });
+
+export const cancelOrder = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((id: number) => {
+    const value = intish(id);
+    if (!value) throw new Error("Missing order.");
+    return value;
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const actor = await loadActor(sql, context.userId);
+    assertWrite(actor);
+    const order = await orderById(sql, data, actor);
+    if (order.status === "cancelled") return { ok: true };
+    if (["shipped", "out_for_delivery", "delivered"].includes(order.shipmentStatus)) {
+      throw new Error("That order has already shipped, so it can't be cancelled.");
+    }
+    await sql`update orders set status = 'cancelled', updated_at = now() where id = ${data}`;
+    await setInventory(sql, data, "released");
+    await recordEvent(sql, { orderId: data, kind: "status", from: order.status, to: "cancelled", actor: actor.name });
+    await audit(sql, actor, "Cancelled order", order.number, order.organizationName);
+    await mirrorCommerce(sql, "order", data);
     return { ok: true };
   });
 
