@@ -6,6 +6,7 @@ import { customerCanFill } from "@/lib/portal/zendesk-field-types";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, type Sql } from "@/lib/db";
 import { storeSlug } from "./format";
+import { ticketViewClause } from "./ticket-views";
 import { deleteOrderRecords, importDeskOrders, pushBillingAddress, pushOrder, pushProduct, refreshCustomerCatalog, alignCatalog, syncBillingAddress, syncCommerce } from "./zendesk-commerce";
 import { commentIsPublic, unpaidCardStatus, verificationDecision } from "./security";
 import {
@@ -2800,7 +2801,9 @@ export const listTickets = createServerFn({ method: "GET" })
     if (data.status === "unresolved") clauses.push("t.status in ('new','open','pending')");
     else if (data.status === "solved") clauses.push("t.status in ('solved','closed')");
     else if (data.status && data.status !== "all") add("t.status = ?", data.status);
-    if (data.view) add("t.view_label = ?", data.view);
+    const viewClause = ticketViewClause(data.view);
+    if (viewClause?.param !== undefined) add(viewClause.sql, viewClause.param);
+    else if (viewClause) clauses.push(viewClause.sql);
     if (data.category) add("t.category = ?", data.category);
     if (data.assignee) add("t.assignee = ?", data.assignee);
     if (data.q) {

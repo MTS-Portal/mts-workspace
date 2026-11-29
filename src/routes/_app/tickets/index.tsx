@@ -7,12 +7,13 @@ import { listTicketScheduleSummary } from "@/lib/portal/schedule";
 import { newDraft, type ScheduleDraft } from "@/lib/portal/schedule-drafts";
 import { laDate } from "@/lib/portal/schedule-rules";
 import { ticketSearch } from "@/lib/portal/ticket-search";
+import { ALL_STATUS_VIEWS, TICKET_VIEWS } from "@/lib/portal/ticket-views";
 import type { Ticket } from "@/lib/portal/types";
 import { ScheduleEventDialog } from "@/components/schedule-event-dialog";
 import { TicketScheduleStatus } from "@/components/ticket-schedule-status";
 import { ErrorNote, Loading, PageHeader, Select, StatusBadge, ViewSwitch, useViewMode } from "@/components/ui";
 
-const VIEWS = ["", "Pending Projects", "Pending Orders", "Need Invoice"];
+const VIEWS = TICKET_VIEWS;
 
 export const Route = createFileRoute("/_app/tickets/")({
   validateSearch: (search: Record<string, unknown>) => ticketSearch({
@@ -85,9 +86,9 @@ export function TicketsPage() {
           <button
             key={view || "all-views"}
             type="button"
-            onClick={() => setSearch({ view })}
+            onClick={() => setSearch(ALL_STATUS_VIEWS.includes(view) ? { view, status: "all" } : { view })}
             className={
-              search.view === view
+              search.view === view || (view === "Orders" && search.view === "Pending Orders")
                 ? "h-9 rounded-md bg-accent px-3 text-sm text-accent-fg"
                 : "h-9 rounded-md border border-line bg-surface px-3 text-sm"
             }
