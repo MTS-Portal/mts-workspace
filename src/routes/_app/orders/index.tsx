@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { createOrder, getPayments, getPeople, listOrders, listProducts } from "@/lib/portal/api";
 import { money, paymentLabel, shopifyDelivery, shopifyFulfillment, shopifyPayment, day, orderCustomer, orderEmail } from "@/lib/portal/format";
 import type { Order } from "@/lib/portal/types";
+import { OrderActions } from "@/components/order-actions";
 import { Badge, Button, ErrorNote, Field, Input, Loading, Modal, PageHeader, Select, Textarea, ViewSwitch, errorText, useViewMode } from "@/components/ui";
 
 export const Route = createFileRoute("/_app/orders/")({
@@ -112,11 +113,11 @@ export function OrdersPage() {
               const fulfillment = shopifyFulfillment(order);
               const delivery = shopifyDelivery(order);
               return (
+                <div key={order.id} className={layout === "grid" ? "relative w-full max-w-md sm:max-w-none" : "relative w-full"}>
                 <Link
-                  key={order.id}
                   to="/orders/$orderId"
                   params={{ orderId: String(order.id) }}
-                  className={layout === "grid" ? "grid w-full max-w-md justify-items-center gap-3 rounded-2xl border border-line bg-surface p-4 text-center shadow-[0_1px_0_rgba(0,0,0,0.04)] sm:max-w-none sm:text-left sm:justify-items-stretch" : "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-3 text-left"}
+                  className={layout === "grid" ? "grid w-full justify-items-center gap-3 rounded-2xl border border-line bg-surface p-4 text-center shadow-[0_1px_0_rgba(0,0,0,0.04)] sm:text-left sm:justify-items-stretch" : "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-2xl border border-line bg-surface py-3 pl-4 pr-12 text-left"}
                 >
                   {layout === "grid" ? (
                     <>
@@ -149,6 +150,8 @@ export function OrdersPage() {
                     </>
                   )}
                 </Link>
+                <OrderActions order={order} className={layout === "grid" ? "absolute right-2 top-2" : "absolute right-2 top-1/2 -translate-y-1/2"} />
+                </div>
               );
             })}
           </div>
@@ -164,6 +167,7 @@ export function OrdersPage() {
                 <th className="px-4 py-3 font-medium">Fulfillment</th>
                 <th className="px-4 py-3 font-medium">Delivery</th>
                 <th className="px-4 py-3 font-medium">Items</th>
+                <th className="w-14 px-2 py-3 font-medium"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
@@ -195,6 +199,7 @@ export function OrdersPage() {
                       {order.trackingNumber ? <p className="mt-1 font-mono text-xs text-muted">{order.trackingNumber}</p> : null}
                     </td>
                     <td className="px-4 py-3 tabular-nums" data-label="Items">{order.itemCount}</td>
+                    <td className="px-2 py-3 text-right"><OrderActions order={order} /></td>
                   </tr>
                 );
               })}

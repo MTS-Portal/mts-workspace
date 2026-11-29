@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, type Sql } from "@/lib/db";
 import { knowledgeBrief } from "@/lib/portal/knowledge";
-import { resolveDeskRole, syncStaffTicketAction } from "@/lib/portal/api";
+import { removeOrderEverywhere, resolveDeskRole, syncStaffTicketAction } from "@/lib/portal/api";
 import { assertAiSurface, workspaceForUser } from "@/lib/portal/configuration/service";
 import { canUseAiTool, type Workspace } from "@/lib/portal/permissions/resolve";
 import { askOllamaCli, askOpenCodeCli, isLocalProvider, listLocalModels, localOrigin, safeModel } from "@/lib/portal/local-models";
@@ -1442,8 +1442,7 @@ async function updateOrderStatus(sql: Sql, actor: DeskUser, args: Row) {
 
 async function deleteOrderRecord(sql: Sql, actor: DeskUser, id: number) {
   if (actor.role !== "owner" && actor.role !== "admin") throw new Error("Only an admin can delete an order.");
-  const rows = await sql<Row>`delete from orders where id = ${id} returning id`;
-  if (!rows[0]) throw new Error("That order is not on this desk.");
+  if (!(await removeOrderEverywhere(sql, id))) throw new Error("That order is not on this desk.");
   await audit(sql, actor, "Agent deleted order", String(id), "");
   return `Deleted order #${id}.`;
 }
