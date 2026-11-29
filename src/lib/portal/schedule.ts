@@ -5,6 +5,7 @@ import { enqueueJob } from "./commerce";
 import { readZendesk, zendesk } from "./api";
 import { syncSheet } from "./sheets-sync";
 import { canReadOperations, canWriteOperations, isCustomer } from "./roles";
+import { scheduleNote, slotProblem } from "./schedule-form";
 import {
   SCHEDULE_TIMEZONE,
   detectConflicts,
@@ -44,10 +45,18 @@ export type ScheduledVisit = ScheduleSlot & {
   technician: string; technicians: string[]; startsAt: string; endsAt: string;
   laDay: string; laStart: string; laEnd: string; timezone: string;
   siteAddress: string; zendeskId: string; progress: string;
+  /** Portal ticket id (`tickets.id`) the visit is linked to, when any. */
+  ticketId?: number | null;
+  ticketSubject?: string;
 };
 
 async function loadSlots(sql: Sql, weekStart?: string): Promise<ScheduledVisit[]> {
-  const visits = await sql<Row>`select * from field_visits order by starts_at`.catch(() => [] as Row[]);
+  const visits = await sql<Row>`
+    select fv.*, coalesce(t.zendesk_id, '') as ticket_zendesk_id, coalesce(t.subject, '') as ticket_subject
+    from field_visits fv
+    left join tickets t on t.id = fv.ticket_id
+    order by fv.starts_at
+  `.catch(() => [] as Row[]);
   const assigns = await sql<Row>`select visit_id, technician from schedule_assignments`.catch(() => [] as Row[]);
   const byVisit = new Map<number, string[]>();
   for (const a of assigns) {
@@ -63,7 +72,8 @@ async function loadSlots(sql: Sql, weekStart?: string): Promise<ScheduledVisit[]
     return {
       id, lane: cell(v, "lane"), kind: cell(v, "kind"), title: cell(v, "title"), status: cell(v, "status") || "scheduled",
       technician, technicians, startsAt, endsAt, laDay: laDate(startsAt), laStart: laTime(startsAt), laEnd: endsAt ? laTime(endsAt) : "",
-      timezone: SCHEDULE_TIMEZONE, siteAddress: cell(v, "site_address"), zendeskId: cell(v, "zendesk_id"), progress: cell(v, "progress"),
+      timezone: SCHEDULE_TIMEZONE, siteAddress: cell(v, "site_address"), zendeskId: cell(v, "ticket_zendesk_id"), progress: cell(v, "progress"),
+      ticketId: v.ticket_id == null ? null : Number(v.ticket_id) || null, ticketSubject: cell(v, "ticket_subject"),
     };
   }).filter((v) => !weekStart || v.laDay >= weekStart);
 }
@@ -97,6 +107,24 @@ async function syncAfterChange(sql: Sql, me: { name: string }, event: { visitId:
   await syncSheet("Weekly Schedule", "upsert", event.sheetRow, event.visitId, me.name).catch(() => undefined);
 }
 
+/**
+ * Adds an internal (agent-only) note to the linked Zendesk ticket. Best effort:
+ * returns a warning instead of throwing, so the schedule change itself stands.
+ */
+async function noteOnTicket(sql: Sql, ticketId: number | null | undefined, body: string): Promise<string> {
+  if (!ticketId) return "";
+  const rows = await sql<Row>`select zendesk_id from tickets where id = ${ticketId} limit 1`.catch(() => [] as Row[]);
+  const zendeskId = rows[0] ? cell(rows[0], "zendesk_id") : "";
+  if (!/^\d+$/.test(zendeskId)) return "";
+  try {
+    const settings = await readZendesk(sql);
+    await zendesk(settings, `/tickets/${zendeskId}.json`, { method: "PUT", body: JSON.stringify({ ticket: { comment: { body, public: false } } }) });
+    return "";
+  } catch (error) {
+    return `Saved, but Zendesk didn't take the internal note on ticket #${zendeskId}. ${error instanceof Error ? error.message : ""}`.trim();
+  }
+}
+
 export const saveScheduleVisit = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .inputValidator((input: { id?: number; ticketId?: number | null; lane?: string; kind?: string; title?: string; startsAt?: string; endsAt?: string; technician?: string; status?: string; siteAddress?: string; progress?: string; technicians?: string[] }) => input)
@@ -107,12 +135,19 @@ export const saveScheduleVisit = createServerFn({ method: "POST" })
     const lane = ["help_desk", "order", "project"].includes(data.lane ?? "") ? (data.lane as string) : "help_desk";
     const status = STATUSES.includes((data.status ?? "scheduled") as ScheduleStatus) ? (data.status ?? "scheduled") : "scheduled";
     const startsAt = text(data.startsAt, 40); const endsAt = text(data.endsAt, 40);
+    const problem = slotProblem(startsAt, endsAt);
+    if (problem) throw new Error(problem);
     const technician = text(data.technician, 160);
+    const crew = [...new Set([technician, ...(data.technicians ?? []).map((name) => text(name, 160))].filter(Boolean))];
     let id = data.id ?? 0;
+    const before = id ? (await loadSlots(sql)).find((slot) => Number(slot.id) === id) : undefined;
+    if (id && !before) throw new Error("That schedule entry no longer exists.");
+    // `ticketId` undefined = keep the current link; null = unlink.
+    const ticketId = data.ticketId === undefined ? (before?.ticketId ?? null) : data.ticketId;
     if (id) {
-      await sql`update field_visits set lane=${lane}, kind=${text(data.kind, 60) || "remote"}, title=${text(data.title, 200)}, starts_at=${startsAt}, ends_at=${endsAt}, technician=${technician}, status=${status}, site_address=${text(data.siteAddress, 400)}, progress=${text(data.progress, 400)}, updated_at=now() where id=${id}`;
+      await sql`update field_visits set ticket_id=${ticketId}, lane=${lane}, kind=${text(data.kind, 60) || "remote"}, title=${text(data.title, 200)}, starts_at=${startsAt}, ends_at=${endsAt}, technician=${technician}, status=${status}, site_address=${text(data.siteAddress, 400)}, progress=${text(data.progress, 400)}, updated_at=now() where id=${id}`;
     } else {
-      const rows = await sql<Row>`insert into field_visits (ticket_id, lane, kind, title, starts_at, ends_at, technician, status, site_address, progress) values (${data.ticketId ?? null}, ${lane}, ${text(data.kind, 60) || "remote"}, ${text(data.title, 200)}, ${startsAt}, ${endsAt}, ${technician}, ${status}, ${text(data.siteAddress, 400)}, ${text(data.progress, 400)}) returning id`;
+      const rows = await sql<Row>`insert into field_visits (ticket_id, lane, kind, title, starts_at, ends_at, technician, status, site_address, progress) values (${ticketId}, ${lane}, ${text(data.kind, 60) || "remote"}, ${text(data.title, 200)}, ${startsAt}, ${endsAt}, ${technician}, ${status}, ${text(data.siteAddress, 400)}, ${text(data.progress, 400)}) returning id`;
       id = Number(rows[0]?.id) || 0;
     }
     // multi-technician
@@ -125,25 +160,63 @@ export const saveScheduleVisit = createServerFn({ method: "POST" })
     const conflicts = detectConflicts(slots.filter((s) => Number(s.id) === id ? { ...s } : s).map((s) => ({ id: s.id, startsAt: s.startsAt, endsAt: s.endsAt, technicians: s.technicians, status: s.status })));
     const myConflicts = conflicts.filter((c) => String(c.a) === String(id) || String(c.b) === String(id));
     await syncAfterChange(sql, me, {
-      visitId: id, kind: data.id ? "rescheduled" : "scheduled", ticketId: data.ticketId ?? null,
+      visitId: id, kind: data.id ? "rescheduled" : "scheduled", ticketId,
       detail: `${technician} ${startsAt}-${endsAt}`,
-      sheetRow: { VisitId: id, Ticket: data.ticketId ?? "", Title: data.title ?? "", Lane: lane, Kind: data.kind ?? "", Start: startsAt, End: endsAt, Technician: [technician, ...(data.technicians ?? [])].filter(Boolean).join(", "), Status: status, Site: data.siteAddress ?? "", UpdatedBy: me.name, UpdatedAt: new Date().toISOString() },
+      sheetRow: { VisitId: id, Ticket: ticketId ?? "", Title: data.title ?? "", Lane: lane, Kind: data.kind ?? "", Start: startsAt, End: endsAt, Technician: [technician, ...(data.technicians ?? [])].filter(Boolean).join(", "), Status: status, Site: data.siteAddress ?? "", UpdatedBy: me.name, UpdatedAt: new Date().toISOString() },
     });
     const sheet = await syncSheet("Weekly Schedule", "upsert", { VisitId: id, Start: startsAt, End: endsAt, Technician: technician, Status: status }, id, me.name).catch(() => ({ synced: false } as const));
     if (myConflicts.length) await sql`insert into notifications (kind,title,body,href,audience,actor_name,dedupe_key) values ('schedule','Schedule conflict',${'visit ' + id},${'/production/admin-portal/operations'},'staff',${me.name},${'conflict:' + id}) on conflict do nothing`.catch(() => undefined);
-    return { id, conflicts: myConflicts, sheetSynced: Boolean((sheet as { synced?: boolean }).synced) };
+    // Internal note on the linked Zendesk ticket: a new slot, a newly linked
+    // ticket, or a change of time or technicians (not for status-only edits).
+    const sameCrew = (a: string[], b: string[]) => a.map((x) => x.toLowerCase()).sort().join("|") === b.map((x) => x.toLowerCase()).sort().join("|");
+    const moved = !before || before.ticketId !== ticketId || before.startsAt !== startsAt || before.endsAt !== endsAt || !sameCrew(before.technicians, crew);
+    const warning = ticketId && moved
+      ? await noteOnTicket(sql, ticketId, scheduleNote(before && before.ticketId === ticketId ? "rescheduled" : "scheduled", { title: text(data.title, 200), startsAt, endsAt, technicians: crew, siteAddress: text(data.siteAddress, 400), by: me.name }))
+      : "";
+    return { id, conflicts: myConflicts, sheetSynced: Boolean((sheet as { synced?: boolean }).synced), ...(warning ? { warning } : {}) };
   });
 
 export const cancelScheduleVisit = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .inputValidator((input: { id: number }) => input)
-  .handler(async ({ context, data }): Promise<{ ok: true }> => {
+  .handler(async ({ context, data }): Promise<{ ok: true; warning?: string }> => {
     const sql = await getSql();
     const me = await actor(sql, context.userId);
     if (!canWriteOperations(me.role)) throw new Error("You do not have permission to cancel scheduling.");
+    const before = (await loadSlots(sql)).find((slot) => Number(slot.id) === Number(data.id));
     await sql`update field_visits set status='cancelled', updated_at=now() where id=${data.id}`;
-    await syncAfterChange(sql, me, { visitId: data.id, kind: "cancelled", detail: "cancelled", sheetRow: { VisitId: data.id, Status: "cancelled", UpdatedBy: me.name, UpdatedAt: new Date().toISOString() } });
-    return { ok: true };
+    await syncAfterChange(sql, me, { visitId: data.id, kind: "cancelled", detail: "cancelled", ticketId: before?.ticketId ?? null, sheetRow: { VisitId: data.id, Status: "cancelled", UpdatedBy: me.name, UpdatedAt: new Date().toISOString() } });
+    const warning = before?.ticketId && before.status !== "cancelled"
+      ? await noteOnTicket(sql, before.ticketId, scheduleNote("cancelled", { title: before.title, startsAt: before.startsAt, endsAt: before.endsAt, technicians: before.technicians, siteAddress: before.siteAddress, by: me.name }))
+      : "";
+    return { ok: true, ...(warning ? { warning } : {}) };
+  });
+
+/** Visits linked to one portal ticket (not cancelled), for the ticket page. */
+export const getTicketSchedule = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .inputValidator((ticketId: number) => Number(ticketId) || 0)
+  .handler(async ({ context, data }): Promise<{ visits: ScheduledVisit[]; canWrite: boolean }> => {
+    const sql = await getSql();
+    const me = await actor(sql, context.userId);
+    const visits = (await loadSlots(sql)).filter((visit) => visit.ticketId === data && visit.status !== "cancelled");
+    return { visits, canWrite: canWriteOperations(me.role) };
+  });
+
+/** Names to offer as technicians: active staff plus anyone already scheduled. */
+export const listSchedulePeople = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }): Promise<{ people: string[]; canWrite: boolean }> => {
+    const sql = await getSql();
+    const me = await actor(sql, context.userId);
+    const staff = await sql<Row>`select name, email, role from portal_staff where active = true`.catch(() => [] as Row[]);
+    const scheduled = await sql<Row>`select technician from field_visits where technician <> '' union select technician from schedule_assignments where technician <> ''`.catch(() => [] as Row[]);
+    const names = [
+      ...staff.filter((row) => !isCustomer(cell(row, "role"))).map((row) => cell(row, "name") || cell(row, "email")),
+      ...scheduled.map((row) => cell(row, "technician")),
+    ].map((name) => name.trim()).filter(Boolean);
+    const unique = [...new Map(names.map((name) => [name.toLowerCase(), name])).values()].sort((a, b) => a.localeCompare(b));
+    return { people: unique, canWrite: canWriteOperations(me.role) };
   });
 
 export const setTechnicianAvailability = createServerFn({ method: "POST" })
@@ -223,13 +296,19 @@ export const getCalendarEvents = createServerFn({ method: "GET" })
       if (supportConnectedNow) {
         const body = await zendesk(settings, "/tickets.json?page[size]=100&sort_by=created_at&sort_order=desc");
         const tickets = Array.isArray((body as Row).tickets) ? ((body as Row).tickets as Row[]) : [];
+        // Portal ticket ids for these Zendesk tickets, so the calendar can link them.
+        const zdIds = tickets.map((t) => (t.id != null ? String(t.id) : "")).filter(Boolean);
+        const local = zdIds.length
+          ? await sql.query<Row>("select id, zendesk_id from tickets where zendesk_id = any($1)", [zdIds]).catch(() => [] as Row[])
+          : [];
+        const localId = new Map(local.map((row) => [cell(row, "zendesk_id"), Number(row.id) || null]));
         for (const t of tickets) {
           const zdId = t.id != null ? String(t.id) : "";
           const createdAt = cell(t, "created_at") || cell(t, "updated_at");
           const assignee = cell(t, "assignee_id"); // raw id; name resolution happens in desk sync
           const title = cell(t, "subject");
           const status = (cell(t, "status") || "open");
-          const base = { lane: "help_desk", kind: "ticket", technician: "", technicians: [] as string[], siteAddress: "", progress: "", zendeskId: zdId, timezone: SCHEDULE_TIMEZONE };
+          const base = { lane: "help_desk", kind: "ticket", technician: "", technicians: [] as string[], siteAddress: "", progress: "", zendeskId: zdId, timezone: SCHEDULE_TIMEZONE, ticketId: localId.get(zdId) ?? null, ticketSubject: title };
           // created-at event on the calendar
           if (createdAt) {
             const day = laDate(createdAt);

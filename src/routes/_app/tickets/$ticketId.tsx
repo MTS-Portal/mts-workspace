@@ -7,6 +7,7 @@ import { stamp } from "@/lib/portal/format";
 import { ticketSearch } from "@/lib/portal/ticket-search";
 import { Button, ConfirmDialog, ErrorNote, Field, Input, Loading, PageHeader, Panel, Select, StatusBadge, Textarea } from "@/components/ui";
 import { errorText } from "@/components/ui";
+import { TicketSchedulePanel } from "@/components/ticket-schedule-panel";
 
 export const Route = createFileRoute("/_app/tickets/$ticketId")({
   component: TicketPage,
@@ -157,6 +158,8 @@ export function TicketPage() {
             </form>
           </Panel>
         </div>
+        <div className="grid h-fit gap-4">
+        <TicketSchedulePanel ticket={ticket} />
         <Panel className="h-fit">
           <form
             className="grid gap-3"
@@ -253,6 +256,7 @@ export function TicketPage() {
             />
           </form>
         </Panel>
+        </div>
       </div>
     </div>
   );
