@@ -30,5 +30,6 @@ jobs:
           src/lib/portal/security.test.ts
           src/lib/portal/sarah-state.test.ts
           src/lib/portal/zendesk-shape.test.ts
+          src/lib/portal/zendesk-conversations.test.ts
           src/lib/portal/mts-oauth.test.ts
           src/lib/portal/permissions/resolve.test.ts

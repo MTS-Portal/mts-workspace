@@ -6,7 +6,10 @@ import { removeOrderEverywhere, resolveDeskRole, syncStaffTicketAction } from "@
 import { assertAiSurface, workspaceForUser } from "@/lib/portal/configuration/service";
 import { canUseAiTool, type Workspace } from "@/lib/portal/permissions/resolve";
 import { askOllamaCli, askOpenCodeCli, isLocalProvider, listLocalModels, localOrigin, safeModel } from "@/lib/portal/local-models";
-import { conversationsConfig } from "@/lib/portal/zendesk-conversations";
+import {
+  conversationsApiUrl,
+  conversationsConfig,
+} from "@/lib/portal/zendesk-conversations";
 
 type Row = Record<string, unknown>;
 
@@ -254,15 +257,13 @@ function deskProvider(value: string) {
 
 function zendeskCreds() {
   const config = conversationsConfig();
-  const raw = (process.env.ZENDESK_SUBDOMAIN || "managetechservicehelp").trim();
-  const hostName = raw.replace(/^https?:\/\//i, "").replace(/\.zendesk\.com.*$/i, "").split("/")[0] || "managetechservicehelp";
   if (!config.ready) throw new Error("The Zendesk AI agent is not connected.");
-  return { appId: config.appId, key: config.keyId, secret: config.secret, host: `https://${hostName}.zendesk.com` };
+  return { appId: config.appId, key: config.keyId, secret: config.secret };
 }
 
 async function zendeskCall(path: string, init?: RequestInit) {
   const creds = zendeskCreds();
-  const response = await fetch(`${creds.host}/sc/v2/apps/${creds.appId}${path}`, {
+  const response = await fetch(conversationsApiUrl(creds.appId, path), {
     ...init,
     headers: {
       Accept: "application/json",
@@ -282,12 +283,16 @@ async function zendeskAgentReady() {
   zendeskCreds();
   const payload = await zendeskCall("/integrations");
   const integrations = Array.isArray(payload.integrations) ? payload.integrations : [];
-  const agent = integrations.some((item) => {
+  return integrations.some((item) => {
     const row = obj(item);
     const responder = obj(row.defaultResponder);
-    return responder.integrationType === "ultimate" || responder.name === "ultimate" || row.type === "ultimate";
+    return (
+      row.status !== "inactive" &&
+      (responder.integrationType === "ultimate" ||
+        responder.name === "ultimate" ||
+        row.type === "ultimate")
+    );
   });
-  return agent || integrations.length > 0;
 }
 
 async function zendeskAgent(sql: Sql, actor: DeskUser, messages: ChatMessage[], logs: string[], onDelta?: (text: string) => void) {

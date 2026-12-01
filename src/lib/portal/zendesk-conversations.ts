@@ -38,10 +38,8 @@ export function conversationsConfig(): ConversationsConfig {
   return { appId, keyId, secret, webhookId, webhookSecret, ready: Boolean(appId && keyId && secret) };
 }
 
-function conversationsOrigin() {
-  const raw = env("ZENDESK_SUBDOMAIN") || "managetechservicehelp";
-  const host = raw.replace(/^https?:\/\//i, "").replace(/\.zendesk\.com.*$/i, "").split("/")[0] || "managetechservicehelp";
-  return `https://${host}.zendesk.com`;
+export function conversationsApiUrl(appId: string, path: string) {
+  return `https://api.smooch.io/v2/apps/${encodeURIComponent(appId)}${path}`;
 }
 
 function authHeader(config: ConversationsConfig) {
@@ -53,7 +51,7 @@ export async function testConversations() {
   if (!config.ready) {
     throw new Error("Set ZENDESK_CONVERSATIONS_APP_ID, ZENDESK_CONVERSATIONS_KEY_ID, and ZENDESK_CONVERSATIONS_SECRET.");
   }
-  const response = await fetch(`https://api.smooch.io/v2/apps/${encodeURIComponent(config.appId)}/integrations`, {
+  const response = await fetch(conversationsApiUrl(config.appId, "/integrations"), {
     headers: { Authorization: authHeader(config), Accept: "application/json" },
   });
   const text = await response.text();
@@ -179,7 +177,7 @@ type RemoteConversation = { id?: string; displayName?: string };
 async function conversationsFetch(path: string, method = "GET", payload?: unknown) {
   const config = conversationsConfig();
   if (!config.ready) throw new Error("Zendesk Conversations is not connected.");
-  const response = await fetch(`${conversationsOrigin()}/sc/v2/apps/${encodeURIComponent(config.appId)}${path}`, {
+  const response = await fetch(conversationsApiUrl(config.appId, path), {
     method,
     headers: {
       Authorization: authHeader(config),
@@ -278,7 +276,7 @@ async function uploadConversationPdf(base64: string, filename: string) {
   const name = filename.replace(/[^\w.-]+/g, "-") || "invoice.pdf";
   form.append("source", new Blob([Buffer.from(base64, "base64")], { type: "application/pdf" }), name);
   const response = await fetch(
-    `${conversationsOrigin()}/sc/v2/apps/${encodeURIComponent(config.appId)}/attachments?access=public`,
+    conversationsApiUrl(config.appId, "/attachments?access=public"),
     { method: "POST", headers: { Authorization: authHeader(config) }, body: form },
   );
   const text = await response.text();

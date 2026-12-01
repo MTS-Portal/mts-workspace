@@ -1,7 +1,13 @@
 # Zendesk integration (production-correct)
 
 Source: https://developer.zendesk.com/api-reference/ · Tenant `https://managetechservicehelp.zendesk.com` · client `managetech`.
-**No Conversations/Sunshine API.** `ZENDESK_CONVERSATIONS_*` not used.
+The customer-portal chatbot uses the Sunshine Conversations API to hand messages
+to the configured Zendesk Ultimate AI responder. This is separate from the
+Support API used for ticket operations. Server requests go to
+`https://api.smooch.io/v2/apps/{appId}` with Basic auth `keyId:secret`; configure
+`ZENDESK_CONVERSATIONS_APP_ID`, `ZENDESK_CONVERSATIONS_KEY_ID`, and
+`ZENDESK_CONVERSATIONS_SECRET`. The chatbot is connected only when the app has
+an active integration whose default responder is Zendesk Ultimate.
 
 ## Auth (reuse; no second architecture)
 - Confidential OAuth 2.0 authorization-code + **PKCE(S256)** + `state`; `POST https://managetechservicehelp.zendesk.com/oauth/tokens`;
