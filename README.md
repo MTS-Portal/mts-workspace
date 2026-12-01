@@ -48,9 +48,7 @@ Copy [sample.env](sample.env) to `.env`. Anything set in the environment overrid
 | `VITE_AUTH_ENABLED` | No | `false` turns sign-in off and uses the dev user. |
 | `BETTER_AUTH_SECRET` | Deployed | Session signing secret. |
 | `BETTER_AUTH_URL` | Deployed | Public origin of this app. |
-| `GROK_AUTH_CLIENT_ID` | Deployed | Broker client for Google and Microsoft. |
-| `GROK_AUTH_CLIENT_SECRET` | Deployed | Broker secret. |
-| `GROK_AUTH_ISSUER` | No | Auth broker issuer. Has a default. |
+
 | `ZENDESK_SUBDOMAIN` | To sync | Subdomain only, not the full host. |
 | `ZENDESK_EMAIL` | To sync | Agent email that owns the API token. |
 | `ZENDESK_API_TOKEN` | To sync | Zendesk API token. |
