@@ -18,6 +18,9 @@ function control(field: DeskField, value: string, set: (next: string) => void) {
   if (kind === "textarea") {
     return <Textarea value={value} onChange={(event) => set(event.target.value)} required={field.required} />;
   }
+  if (kind === "select" && field.options.some((option) => option.name.includes("::"))) {
+    return <NestedSelect field={field} value={value} set={set} />;
+  }
   if (kind === "select") {
     return (
       <select value={value} onChange={(event) => set(event.target.value)} required={field.required} className={selectClass}>
@@ -37,6 +40,56 @@ function control(field: DeskField, value: string, set: (next: string) => void) {
     );
   }
   return <Input type={kind === "number" ? "number" : kind === "date" ? "date" : "text"} value={value} onChange={(event) => set(event.target.value)} required={field.required} className="h-11 rounded-xl" />;
+}
+
+// Zendesk nested drop-downs name options "Category::Subcategory". Show them as
+// two linked selects; the submitted value is still the option's tag.
+function splitOption(name: string) {
+  const at = name.indexOf("::");
+  return at < 0 ? { group: name, label: name } : { group: name.slice(0, at), label: name.slice(at + 2).replace(/::/g, " / ") };
+}
+
+function NestedSelect({ field, value, set }: { field: DeskField; value: string; set: (next: string) => void }) {
+  const options = field.options.map((option) => ({ ...option, ...splitOption(option.name) }));
+  const groups = [...new Set(options.map((option) => option.group))];
+  const current = options.find((option) => option.value === value);
+  const [picked, setPicked] = useState(current?.group || "");
+  const group = current?.group || picked;
+  const subs = options.filter((option) => option.group === group);
+  return (
+    <div className="grid gap-2 sm:grid-cols-2">
+      <select
+        aria-label={`${field.title} category`}
+        value={group}
+        onChange={(event) => {
+          const next = event.target.value;
+          setPicked(next);
+          const only = options.filter((option) => option.group === next);
+          set(only.length === 1 ? only[0].value : "");
+        }}
+        required={field.required}
+        className={selectClass}
+      >
+        <option value="">{field.required ? "Choose a category" : "Optional"}</option>
+        {groups.map((name) => (
+          <option key={name} value={name}>{name}</option>
+        ))}
+      </select>
+      <select
+        aria-label={`${field.title} subcategory`}
+        value={value}
+        onChange={(event) => set(event.target.value)}
+        required={field.required}
+        disabled={!group}
+        className={selectClass}
+      >
+        <option value="">{group ? "Choose the issue" : "Pick a category first"}</option>
+        {subs.map((option) => (
+          <option key={option.value} value={option.value}>{option.label}</option>
+        ))}
+      </select>
+    </div>
+  );
 }
 
 function applyConditions(fields: DeskField[], form: DeskForm | undefined, values: Record<string, string>) {
