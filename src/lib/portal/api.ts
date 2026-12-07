@@ -4465,9 +4465,11 @@ async function syncZendeskCatalog(sql: Sql, force = false) {
   await eachZendeskPage(settings, "/ticket_forms.json?page[size]=100", (payload) => {
     if (Array.isArray(payload.ticket_forms)) forms.push(...payload.ticket_forms.map((item) => obj(item)));
   });
-  await ensureZendeskCatalogRecords(settings);
-  const serviceOptions = await zendeskChoiceList(settings, "/service_catalog/items.json", "service_catalog_items");
-  const assetOptions = await zendeskChoiceList(settings, "/it_asset_management/assets.json", "assets");
+  // Service Catalog and IT Asset Management are optional Zendesk features; when an
+  // account doesn't have them (404/400) the ticket forms must still sync.
+  await ensureZendeskCatalogRecords(settings).catch(() => undefined);
+  const serviceOptions = await zendeskChoiceList(settings, "/service_catalog/items.json", "service_catalog_items").catch(() => []);
+  const assetOptions = await zendeskChoiceList(settings, "/it_asset_management/assets.json", "assets").catch(() => []);
   await sql`delete from zendesk_fields`;
   await sql`delete from zendesk_forms`;
   for (const field of fields) {
