@@ -68,6 +68,13 @@ function mapRule(row: Row): RoutingRule {
   };
 }
 
+/** Internal-only classification for authenticated customer intake. Does not assign staff. */
+export async function suggestIntakeRouting(sql: Sql, input: { subject?: string; description?: string; category?: string; facilityGroup?: string }): Promise<RoutingSuggestion> {
+  const rows = await sql<Row>`select * from routing_rules where active = true order by id`;
+  const rules = rows.length ? rows.map(mapRule) : DEFAULT_ROUTING_RULES.map((r, i) => ({ ...r, id: i + 1, createdAt: "", updatedAt: "" }));
+  return suggestRouting(rules, input);
+}
+
 // ---------- RBAC ----------
 
 type Actor = { name: string; email: string; role: string };

@@ -32,3 +32,4 @@ jobs:
           src/lib/portal/zendesk-shape.test.ts
           src/lib/portal/mts-oauth.test.ts
           src/lib/portal/permissions/resolve.test.ts
+          src/lib/portal/smart-ticket.test.ts

@@ -13,7 +13,7 @@ export const Route = createFileRoute("/portal/tickets/new")({
 
 const selectClass = "h-11 w-full rounded-xl border border-line bg-surface px-3 text-sm";
 
-function control(field: DeskField, value: string, set: (next: string) => void) {
+export function control(field: DeskField, value: string, set: (next: string) => void) {
   const kind = controlKind(field.type);
   if (kind === "textarea") {
     return <Textarea value={value} onChange={(event) => set(event.target.value)} required={field.required} />;
@@ -92,7 +92,7 @@ function NestedSelect({ field, value, set }: { field: DeskField; value: string; 
   );
 }
 
-function applyConditions(fields: DeskField[], form: DeskForm | undefined, values: Record<string, string>) {
+export function applyConditions(fields: DeskField[], form: DeskForm | undefined, values: Record<string, string>) {
   const onForm = !form
     ? fields
     : fields.filter((field) => form.fieldIds.includes(field.id) || field.key === "subject" || field.key === "description");

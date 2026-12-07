@@ -7,6 +7,8 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, type Sql } from "@/lib/db";
 import { storeSlug } from "./format";
 import { ticketViewClause } from "./ticket-views";
+import { classifyIntake, needsDevice, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, ACCEPTED_ATTACHMENT_TYPES, type SmartAttachment, type SmartIntake } from "./smart-ticket";
+import { suggestIntakeRouting } from "./routing";
 import { deleteOrderRecords, importDeskOrders, pushBillingAddress, pushOrder, pushProduct, refreshCustomerCatalog, alignCatalog, syncBillingAddress, syncCommerce } from "./zendesk-commerce";
 import { commentIsPublic, unpaidCardStatus, verificationDecision } from "./security";
 import {
@@ -1387,7 +1389,7 @@ async function fileConversationTicket(input: { subject: string; body: string; re
 
 async function postZendeskTicket(
   settings: ZSettings,
-  input: { subject: string; body: string; requesterName: string; requesterEmail: string; status?: string; priority?: string; tags?: string[]; customFields?: { id: number; value: unknown }[]; ticketFormId?: number; type?: string; uploads?: string[] },
+  input: { subject: string; body: string; requesterName: string; requesterEmail: string; status?: string; priority?: string; tags?: string[]; customFields?: { id: number; value: unknown }[]; ticketFormId?: number; type?: string; uploads?: string[]; groupId?: number; strict?: boolean },
 ) {
   const comment: Record<string, unknown> = { body: input.body, public: true };
   if (input.uploads?.length) comment.uploads = input.uploads;
@@ -1402,11 +1404,14 @@ async function postZendeskTicket(
   if (input.type) ticket.type = input.type;
   if (input.ticketFormId) ticket.ticket_form_id = input.ticketFormId;
   if (input.customFields?.length) ticket.custom_fields = input.customFields;
+  if (input.groupId) ticket.group_id = input.groupId;
   try {
     const created = await zendesk(settings, "/tickets.json", { method: "POST", body: JSON.stringify({ ticket }) });
     const remote = obj(created.ticket);
+    if (input.strict && remote.id == null) throw new Error("Zendesk did not return a ticket number.");
     return remote.id != null ? String(remote.id) : "";
   } catch (error) {
+    if (input.strict) throw error;
     const message = error instanceof Error ? error.message : "";
     const filed = await fileConversationTicket(input).catch(() => "");
     if (filed) return filed;
@@ -3676,6 +3681,12 @@ async function pushTicket(sql: Sql, ticketId: number) {
   if (!ticket || /^\d+$/.test(current) || current.startsWith("sc:")) return;
   const settings = await readZendesk(sql);
   const comments = await sql<Row>`select body from ticket_comments where ticket_id = ${ticketId} order by id limit 1`;
+  const smart = s(ticket, "smart_intake_json");
+  if (smart) {
+    if (!supportConnected(settings)) throw new Error("Zendesk support is not connected.");
+    await sendStoredSmartTicket(sql, settings, ticketId, ticket, comments[0] ? s(comments[0], "body") : s(ticket, "subject"), JSON.parse(smart) as StoredSmartTicket);
+    return;
+  }
   if (!supportConnected(settings)) {
     const filed = await fileConversationTicket({
       subject: s(ticket, "subject"),
@@ -6242,6 +6253,67 @@ export const getPortalTicket = createServerFn({ method: "GET" })
     return { ...mapPortalTicket(current, comments), zendeskWarning: synced?.warning ?? "" };
   });
 
+type StoredSmartTicket = {
+  formId: string;
+  type: string;
+  customFields: { id: number; value: unknown }[];
+  groupId?: number;
+  attachments: SmartAttachment[];
+};
+
+function parseSmartIntake(input: unknown): SmartIntake | null {
+  if (input == null) return null;
+  const raw = obj(input);
+  const triage = classifyIntake(raw.category, raw.impact);
+  if (!Array.isArray(raw.attachments) || raw.attachments.length > MAX_ATTACHMENTS) throw new Error("Attach up to 3 files.");
+  let total = 0;
+  const attachments = raw.attachments.map(item => {
+    const a = obj(item);
+    const type = str(a.type, 80);
+    const name = str(a.name, 180).replace(/[^a-zA-Z0-9_. -]/g, "_").replace(/^\.+/, "");
+    const content = typeof a.content === "string" ? a.content : "";
+    if (!name || !ACCEPTED_ATTACHMENT_TYPES.some(t => t === type) || !content || content.length > Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(content) || content.length % 4) throw new Error("Invalid attachment.");
+    const bytes = Buffer.from(content, "base64");
+    total += bytes.length;
+    if (!bytes.length || total > MAX_ATTACHMENT_BYTES || bytes.toString("base64") !== content) throw new Error("Attachments exceed the 3 MB limit or are invalid.");
+    const valid = type === "image/png" ? bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
+      : type === "image/jpeg" ? bytes.subarray(0, 3).equals(Buffer.from([255,216,255]))
+      : type === "image/webp" ? bytes.subarray(0, 4).toString() === "RIFF" && bytes.subarray(8, 12).toString() === "WEBP"
+      : type === "application/pdf" && bytes.subarray(0, 5).toString() === "%PDF-";
+    if (!valid) throw new Error("An attachment does not match its declared file type.");
+    return { name, type, content };
+  });
+  return { category: triage.category.id, impact: triage.impact.id, callback: str(raw.callback, 60), device: needsDevice(triage.category.id) ? str(raw.device, 120) : "", attachments };
+}
+
+function smartGroup(route: string): number | undefined {
+  // Only administrator-configured Zendesk group IDs, never browser-supplied IDs.
+  const value = process.env[`MTS_ZENDESK_GROUP_${route.toUpperCase()}`] || "";
+  const id = Number(value);
+  return /^\d+$/.test(value) && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+async function sendStoredSmartTicket(sql: Sql, settings: ZSettings, ticketId: number, ticket: Row, detail: string, meta: StoredSmartTicket) {
+  const uploads: string[] = [];
+  for (const attachment of meta.attachments) {
+    const response = await zendesk(settings, `/uploads.json?filename=${encodeURIComponent(attachment.name)}`, {
+      method: "POST", headers: { "Content-Type": "application/binary" }, body: new Uint8Array(Buffer.from(attachment.content, "base64")),
+    });
+    const token = str(obj(response.upload).token, 500);
+    if (!token) throw new Error("Zendesk did not accept an attachment.");
+    uploads.push(token);
+  }
+  const id = await postZendeskTicket(settings, {
+    subject: s(ticket, "subject"), body: detail, requesterName: s(ticket, "requester_name") || s(ticket, "requester_email"), requesterEmail: s(ticket, "requester_email"),
+    status: "new", priority: s(ticket, "priority"), tags: tagsOf(s(ticket, "tags")), type: meta.type || undefined,
+    ticketFormId: /^\d+$/.test(meta.formId) ? Number(meta.formId) : undefined,
+    customFields: meta.customFields, groupId: meta.groupId, uploads, strict: true,
+  });
+  await claimZendeskId(sql, ticketId, id);
+  await sql`update tickets set smart_intake_json = '' where id = ${ticketId}`;
+  return id;
+}
+
 export const submitPortalTicket = createServerFn({ method: "POST" })
   .validator((input: unknown) => {
     const raw = obj(input);
@@ -6257,7 +6329,8 @@ export const submitPortalTicket = createServerFn({ method: "POST" })
     for (const [key, value] of Object.entries(fields)) clean[str(key, 40)] = str(value, 4000);
     if (!token) throw new Error("Sign in again.");
     if (!subject || !body) throw new Error("Subject and details are required.");
-    return { token, subject, body, category, severity, device, formId, fields: clean };
+    const smart = parseSmartIntake(raw.smart);
+    return { token, subject, body, category, severity, device, formId, fields: clean, smart };
   })
   .handler(async ({ data }) => {
     const sql = await getSql();
@@ -6269,22 +6342,57 @@ export const submitPortalTicket = createServerFn({ method: "POST" })
     const catalog = await readDeskCatalog(sql).catch(() => ({ fields: [] as ReturnType<typeof mapDeskField>[], forms: [] as { id: string; name: string; fieldIds: string[]; conditions: { parentId: string; value: string; children: { id: string; required: boolean }[] }[] }[] }));
     const labels = new Map(catalog.fields.map((field) => [field.id, field.title]));
     const form = catalog.forms.find((item) => item.id === data.formId) || catalog.forms[0];
-    const gate = form ? shownByConditions(catalog.fields.filter((field) => field.visible), form.conditions, data.fields) : null;
+    const triage = data.smart ? classifyIntake(data.smart.category, data.smart.impact) : null;
+    if (triage) {
+      data.fields.priority = triage.priority;
+      data.fields.tickettype = triage.type;
+      for (const field of catalog.fields) {
+        if (field.key === "priority") data.fields[field.id] = triage.priority;
+        if (field.key === "tickettype") data.fields[field.id] = triage.type;
+        if (field.key === "subject") data.fields[field.id] = data.subject;
+        if (field.key === "description") data.fields[field.id] = data.body;
+      }
+    }
+    const gate = form ? shownByConditions(catalog.fields.filter((field) => field.visible && (!triage || form.fieldIds.includes(field.id) || ["subject", "description"].includes(field.key))), form.conditions, data.fields) : null;
+    if (triage) {
+      const available = catalog.fields.filter(field => field.visible && (!form || form.fieldIds.includes(field.id)) && (!gate || gate.shown.has(field.id)));
+      for (const field of available) {
+        if (field.required && !data.fields[field.id]) throw new Error(`${field.title} is required.`);
+      }
+    }
     if (gate) {
       for (const id of gate.required) {
         if (!data.fields[id]) throw new Error(`${labels.get(id) || "A required field"} is required.`);
       }
     }
+    const systemIds = new Set(catalog.fields.filter(field => ["subject", "description", "priority", "tickettype"].includes(field.key)).map(field => field.id));
     const extras = Object.entries(data.fields)
-      .filter(([key, value]) => value && key !== "subject" && key !== "description" && (!gate || gate.shown.has(key) || !/^\d+$/.test(key)))
+      .filter(([key, value]) => value && key !== "subject" && key !== "description" && (!triage || (!systemIds.has(key) && !["priority", "tickettype"].includes(key) && catalog.fields.some(field => field.id === key && field.visible && (!form || form.fieldIds.includes(field.id))))) && (!gate || gate.shown.has(key) || !/^\d+$/.test(key)))
       .map(([key, value]) => `${labels.get(key) || key}: ${value}`);
-    const detail = [data.body, ...extras].filter(Boolean).join("\n");
-    const priority = ["low", "normal", "high", "urgent"].includes(data.severity) ? data.severity : "normal";
-    const ticketType = ["question", "incident", "problem", "task"].includes(data.fields.tickettype || "") ? data.fields.tickettype : "";
+    const priority = triage?.priority || (["low", "normal", "high", "urgent"].includes(data.severity) ? data.severity : "normal");
+    const ticketType = triage?.type || (["question", "incident", "problem", "task"].includes(data.fields.tickettype || "") ? data.fields.tickettype : "");
+    const tags = triage?.tags ?? ["portal", "customer"];
+    const org = orgId ? (await sql<Row>`select name from organizations where id = ${orgId}`)[0] : undefined;
+    const facility = org ? s(org, "name") : s(row, "business_name");
+    const smartDetails: string[] = [];
+    let meta: StoredSmartTicket | null = null;
+    if (triage && data.smart) {
+      const suggestion = await suggestIntakeRouting(sql, { category: triage.category.rule || triage.category.label, subject: data.subject, description: data.body, facilityGroup: facility }).catch(() => null);
+      smartDetails.push(`Issue category: ${triage.category.label}`, `Business impact: ${triage.impact.label}`, `Suggested department: ${triage.category.route.replaceAll("_", " ")}`);
+      if (facility) smartDetails.push(`Company / Facility: ${facility}`);
+      if (data.smart.callback) smartDetails.push(`Callback number: ${data.smart.callback}`);
+      if (data.smart.device) smartDetails.push(`Device: ${data.smart.device}`);
+      if (suggestion?.category) smartDetails.push(`Routing classification: ${suggestion.category}`);
+      // Keep native field IDs from the synced catalog only, excluding system fields.
+      const customFields = catalog.fields.filter(field => /^\d+$/.test(field.id) && field.visible && !["subject", "description", "priority", "tickettype"].includes(field.key) && (!form || form.fieldIds.includes(field.id)) && (!gate || gate.shown.has(field.id)) && data.fields[field.id])
+        .map(field => ({ id: Number(field.id), value: data.fields[field.id] === "true" ? true : data.fields[field.id] === "false" ? false : data.fields[field.id] }));
+      meta = { formId: form?.id || "", type: ticketType, customFields, groupId: smartGroup(triage.category.route), attachments: data.smart.attachments };
+    }
+    const detail = [data.body, ...smartDetails, ...extras].filter(Boolean).join("\n");
     const inserted = await sql<Row>`
-      insert into tickets (subject, status, priority, category, organization_id, requester_name, requester_email, tags, view_label)
-      values (${data.subject}, 'new', ${priority}, ${data.category}, ${orgId}, ${name}, ${email}, 'portal,customer', '')
-      returning id
+      insert into tickets (subject, status, priority, category, organization_id, requester_name, requester_email, tags, view_label, smart_intake_json)
+      values (${data.subject}, 'new', ${priority}, ${triage?.category.label || data.category}, ${orgId}, ${name}, ${email}, ${tags.join(",")}, '', ${meta ? JSON.stringify(meta) : ""})
+      returning id, subject, priority, tags, requester_name, requester_email
     `;
     const ticketId = n(inserted[0], "id");
     await sql`
@@ -6302,7 +6410,7 @@ export const submitPortalTicket = createServerFn({ method: "POST" })
         const customFields = Object.entries(data.fields)
           .filter(([key, value]) => /^\d+$/.test(key) && value !== "" && (!gate || gate.shown.has(key)))
           .map(([key, value]) => ({ id: Number(key), value: value === "true" ? true : value === "false" ? false : value }));
-        zendeskId = await postZendeskTicket(settings, {
+        zendeskId = meta ? await sendStoredSmartTicket(sql, settings, ticketId, inserted[0], detail, meta) : await postZendeskTicket(settings, {
           subject: data.subject,
           body: detail,
           requesterName: name || email,
@@ -6314,7 +6422,7 @@ export const submitPortalTicket = createServerFn({ method: "POST" })
           ticketFormId: /^\d+$/.test(data.formId) ? Number(data.formId) : undefined,
           customFields,
         });
-        if (zendeskId) await claimZendeskId(sql, ticketId, zendeskId);
+        if (zendeskId && !meta) await claimZendeskId(sql, ticketId, zendeskId);
         await upsertZendeskUser(sql, { name, email, kind: "shop" }).catch(() => "");
       } catch (error) {
         warning = error instanceof Error ? error.message : "Zendesk did not accept the ticket.";
