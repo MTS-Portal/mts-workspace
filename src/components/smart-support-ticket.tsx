@@ -1,12 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
-import { Laptop, Mail, Wifi, Printer, Cloud, Phone, LockKeyhole, Monitor, ShieldAlert, UserPlus, Package, Ellipsis, UploadCloud, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Laptop, Mail, Wifi, Printer, Cloud, Phone, LockKeyhole, Monitor, ShieldAlert, UserPlus, Package, Ellipsis, UploadCloud, X, FileText, ShoppingCart, ZoomIn } from "lucide-react";
 import { getPortalSession, listPortalTicketSchema, submitPortalTicket } from "@/lib/portal/api";
 import { useShopToken } from "@/lib/portal/shop-session";
 import { Field, Input, Textarea } from "@/components/ui";
 import { applyConditions, control } from "@/routes/portal/tickets/new";
-import { SUPPORT_CATEGORIES, BUSINESS_IMPACTS, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, ACCEPTED_ATTACHMENT_TYPES, classifyIntake, needsDevice, type SupportCategory, type BusinessImpact, type SmartAttachment } from "@/lib/portal/smart-ticket";
+import { SUPPORT_CATEGORIES, BUSINESS_IMPACTS, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, ACCEPTED_ATTACHMENT_TYPES, classifyIntake, type SupportCategory, type BusinessImpact, type SmartAttachment } from "@/lib/portal/smart-ticket";
+
+import { intakeFields, validateContact, validateIntakeDetails, type IntakeField } from "@/lib/portal/smart-ticket-fields";
 
 const icons = [Laptop, Mail, Wifi, Printer, Cloud, Phone, LockKeyhole, Monitor, ShieldAlert, UserPlus, Package, Ellipsis];
 const selectClass = "h-11 w-full rounded-xl border border-line bg-surface px-3 text-sm";
@@ -19,6 +21,35 @@ function encodeFile(file: File): Promise<SmartAttachment> {
   });
 }
 
+function AttachmentPreview({ file, remove }: { file: File; remove: () => void }) {
+  const [url, setUrl] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(file);
+    setUrl(objectUrl);
+    setFailed(false);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [file]);
+  return <div className="min-w-0 overflow-hidden rounded-xl border border-line bg-surface">
+    {file.type.startsWith("image/") && url && !failed ? <>
+      <button type="button" className="relative block w-full cursor-zoom-in bg-black/5 p-2" aria-expanded={expanded} aria-label={`${expanded ? "Collapse" : "Enlarge"} ${file.name}`} onClick={() => setExpanded(v => !v)}>
+        <img src={url} alt={file.name} onError={() => setFailed(true)} className={`mx-auto w-full object-contain ${expanded ? "max-h-[70vh]" : "max-h-56"}`} />
+        <span className="absolute bottom-3 right-3 rounded-md bg-black/70 p-1.5 text-white"><ZoomIn className="size-4" /></span>
+      </button>
+      {expanded && <p className="px-3 text-xs text-muted">Click the screenshot to collapse it.</p>}
+    </> : <div className="flex min-h-24 items-center justify-center gap-2 text-sm text-muted"><FileText className="size-7" />{file.type.startsWith("image/") ? (failed ? "Image preview unavailable" : "Loading image preview…") : "PDF document"}</div>}
+    <div className="flex items-center justify-between gap-3 p-3"><div className="min-w-0"><p className="break-all text-sm font-medium">{file.name}</p><p className="text-xs text-muted">{(file.size / 1024).toFixed(1)} KB · Attached</p></div><button type="button" className="rounded-lg border border-line p-2" aria-label={`Remove ${file.name}`} onClick={remove}><X className="size-4" /></button></div>
+  </div>;
+}
+
+function CategoryField({field,value,set}: {field:IntakeField;value:string;set:(value:string)=>void}) {
+  const label = `${field.label}${field.required ? " *" : ""}`;
+  if (field.kind === "choice") return <fieldset className="grid gap-2"><legend className="mb-2 text-sm font-medium">{label}</legend>{field.options?.map(option=><label key={option} className="flex cursor-pointer items-center gap-2 rounded-lg border border-line p-3 text-sm"><input type="radio" name={`smart-${field.key}`} checked={value===option} required={field.required} onChange={()=>set(option)} />{option}</label>)}</fieldset>;
+  if (field.kind === "checks") return <fieldset className="grid gap-2"><legend className="mb-2 text-sm font-medium">{label}</legend>{field.options?.map(option=>{const selected=value.split("\n").filter(Boolean);return <label key={option} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={selected.includes(option)} onChange={e=>set((e.target.checked?[...selected,option]:selected.filter(v=>v!==option)).join("\n"))}/>{option}</label>;})}</fieldset>;
+  return <Field label={label}>{field.kind === "textarea" ? <Textarea value={value} required={field.required} maxLength={1200} onChange={e=>set(e.target.value)} /> : <Input value={value} required={field.required} type={field.kind === "date" ? "date" : field.key === "quantity" ? "number" : field.key === "fax" ? "tel" : "text"} min={field.key === "quantity" ? 1 : undefined} max={field.key === "quantity" ? 1000 : undefined} maxLength={200} placeholder={field.placeholder} onChange={e=>set(e.target.value)}/>}</Field>;
+}
+
 export function SmartSupportTicket() {
   const token = useShopToken();
   const client = useQueryClient();
@@ -28,6 +59,10 @@ export function SmartSupportTicket() {
   const [category, setCategory] = useState<SupportCategory | "">("");
   const [impact, setImpact] = useState<BusinessImpact | "">("");
   const [callback, setCallback] = useState<string | null>(null);
+  const [contactName, setContactName] = useState<string | null>(null);
+  const [contactEmail, setContactEmail] = useState<string | null>(null);
+  const [contactFacility, setContactFacility] = useState<string | null>(null);
+  const [categoryValues, setCategoryValues] = useState<Record<string,string>>({});
   const [device, setDevice] = useState("");
   const [subject, setSubject] = useState("");
   const [description, setDescription] = useState("");
@@ -54,10 +89,12 @@ export function SmartSupportTicket() {
   const send = useMutation({
     mutationFn: async () => {
       if (!category || !impact || !triage) throw new Error("Select an issue category and business impact.");
+      const contact = validateContact({ name: contactName ?? session.data?.customer.name, email: contactEmail ?? session.data?.customer.email, facility: contactFacility ?? (session.data?.organization || session.data?.business), callback: callback ?? session.data?.customer.phone });
+      const details = validateIntakeDetails(category, categoryValues);
       return submitPortalTicket({ data: {
         token, subject, body: description, category: triage.category.label, severity: triage.priority,
         formId: selected?.id || "", fields: Object.fromEntries(shown.map(f => [f.id, effective[f.id] || ""])),
-        smart: { category, impact, callback: callback ?? session.data?.customer.phone ?? "", device: needsDevice(category) ? device : "", attachments: await Promise.all(files.map(encodeFile)) },
+        smart: { category, impact, callback: callback ?? session.data?.customer.phone ?? "", device, contact, details, attachments: await Promise.all(files.map(encodeFile)) },
       } });
     },
     onSuccess: result => {
@@ -69,6 +106,7 @@ export function SmartSupportTicket() {
     onError: error => setNotice(error instanceof Error ? error.message : "Could not submit your request."),
   });
   function addFiles(incoming: File[]) {
+    if (send.isPending) return;
     const combined = [...files, ...incoming].filter((f, i, all) => all.findIndex(x => x.name === f.name && x.size === f.size && x.lastModified === f.lastModified) === i);
     if (combined.length > MAX_ATTACHMENTS || combined.reduce((sum, f) => sum + f.size, 0) > MAX_ATTACHMENT_BYTES) { setNotice("Attach up to 3 files, 3 MB total."); return; }
     if (combined.some(f => !f.size || !ACCEPTED_ATTACHMENT_TYPES.some(t => t === f.type))) { setNotice("Only PNG, JPEG, WebP and PDF files are accepted."); return; }
@@ -86,20 +124,22 @@ export function SmartSupportTicket() {
       <section className="grid gap-3 rounded-2xl border border-line bg-surface p-4 sm:p-5">
         <h2 className="font-medium">Your information</h2>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Full name"><Input value={customer.name || customer.email} readOnly /></Field>
-          <Field label="Work email"><Input value={customer.email} readOnly /></Field>
-          <Field label="Company / Facility"><Input value={session.data.organization || session.data.business || "Not assigned to a facility"} readOnly /></Field>
-          <Field label="Callback number"><Input type="tel" value={callback ?? customer.phone} onChange={e => setCallback(e.target.value)} maxLength={60} /></Field>
+          <Field label="Full name *"><Input value={contactName ?? customer.name} onChange={e=>setContactName(e.target.value)} required maxLength={160} placeholder="First and last name" /></Field>
+          <Field label="Work email *"><Input type="email" value={contactEmail ?? customer.email} onChange={e=>setContactEmail(e.target.value)} required maxLength={254} placeholder="you@company.com" /></Field>
+          <Field label="Company / Facility *"><Input value={contactFacility ?? (session.data.organization || session.data.business || "")} onChange={e=>setContactFacility(e.target.value)} required maxLength={160} placeholder="Enter your facility name" /></Field>
+          <Field label="Callback number *"><Input required type="tel" value={callback ?? customer.phone} onChange={e => setCallback(e.target.value)} maxLength={60} /></Field>
         </div>
       </section>
       <fieldset className="grid gap-3"><legend className="mb-3 font-medium">What do you need help with? *</legend>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-          {SUPPORT_CATEGORIES.map((item, index) => { const Icon = icons[index]; return <label key={item.id} className={`relative flex min-h-24 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border p-3 text-center text-sm transition-colors focus-within:ring-2 focus-within:ring-blue-500 ${category === item.id ? "border-blue-500 bg-blue-500/10 text-blue-600" : "border-line bg-surface hover:border-blue-400"}`}><input type="radio" name="support-category" value={item.id} checked={category === item.id} required className="sr-only" onChange={() => { setCategory(item.id); setDevice(""); }} /><Icon className="size-6" aria-hidden="true"/><span>{item.label}</span></label>; })}
+          {SUPPORT_CATEGORIES.map((item, index) => { const Icon = icons[index]; return <label key={item.id} className={`relative flex min-h-24 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border p-3 text-center text-sm transition-colors focus-within:ring-2 focus-within:ring-blue-500 ${category === item.id ? "border-blue-500 bg-blue-500/10 text-blue-600" : "border-line bg-surface hover:border-blue-400"}`}><input type="radio" name="support-category" value={item.id} checked={category === item.id} required className="sr-only" onChange={() => { setCategory(item.id); setCategoryValues(item.id === "equipment_request" ? {quantity:"1"} : {}); }} /><Icon className="size-6" aria-hidden="true"/><span>{item.label}</span></label>; })}
         </div>
       </fieldset>
       <section className="grid gap-3 rounded-2xl border border-line bg-surface p-4 sm:p-5">
-        <h2 className="font-medium">Tell us what happened</h2>
-        {needsDevice(category) && <Field label="Device name or asset tag (if known)"><Input value={device} onChange={e => setDevice(e.target.value)} maxLength={120} placeholder="Computer name or MTS sticker number" /></Field>}
+        <h2 className="font-medium">{SUPPORT_CATEGORIES.find(item=>item.id===category)?.label || "Tell us what happened"}</h2>
+        {category && <Field label="Computer name or MTS sticker number" hint="Enter the name or identification number of your computer, if known."><Input value={device} onChange={e => setDevice(e.target.value)} maxLength={120} placeholder="Computer name or MTS sticker number" /></Field>}
+        {category === "equipment_request" && <div className="grid gap-2 rounded-xl border border-line p-4"><div className="flex items-center gap-2 font-medium"><ShoppingCart className="size-5"/> MTS Equipment Store</div><p className="text-sm text-muted">Browse available products, or submit a support request for equipment below.</p>{session.data.access.canShop ? <Link to="/production/user-portal/shop" className="rounded-lg bg-ink px-4 py-2 text-center text-sm text-white">Browse equipment store</Link> : <p className="text-xs text-muted">Your account does not have store access. Submit your request below.</p>}</div>}
+        {intakeFields(category,categoryValues).map(field=><CategoryField key={field.key} field={field} value={categoryValues[field.key] || ""} set={value=>setCategoryValues(old=>({...old,...(field.key === "phoneType" ? {issue:"",extension:"",fax:""} : field.key === "ehr" ? {software:""} : {}),[field.key]:value}))}/>)}
         <Field label="Brief summary of the issue *"><Input value={subject} onChange={e => setSubject(e.target.value)} required maxLength={180} placeholder="Example: Unable to open Outlook" /></Field>
         <Field label="Please describe the problem *"><Textarea value={description} onChange={e => setDescription(e.target.value)} required maxLength={4000} placeholder="Tell us what happened and any error messages you received." /></Field>
       </section>
@@ -113,8 +153,9 @@ export function SmartSupportTicket() {
         {extras.map(field => <Field key={`${selected?.id || ""}:${field.id}`} label={field.type === "checkbox" ? "" : field.title} hint={field.description || undefined}>{control(field, values[field.id] || "", next => setValues(old => ({ ...old, [field.id]: next })))}</Field>)}
       </section>}
       <section className="grid gap-3"><h2 className="font-medium">Attachments (optional)</h2>
-        <label className="grid cursor-pointer justify-items-center gap-2 rounded-xl border border-dashed border-line bg-surface p-6 text-center focus-within:ring-2 focus-within:ring-blue-500" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); addFiles(Array.from(e.dataTransfer.files)); }}><UploadCloud className="size-7 text-muted"/><span className="text-sm font-medium">Attach a screenshot or photo</span><span className="text-xs text-muted">PNG, JPEG, WebP or PDF · up to 3 files, 3 MB total</span><input type="file" className="sr-only" multiple accept={ACCEPTED_ATTACHMENT_TYPES.join(",")} onChange={e => { addFiles(Array.from(e.target.files || [])); e.target.value = ""; }} /></label>
-        {files.map((file, index) => <div key={`${file.name}-${file.lastModified}`} className="flex items-center justify-between gap-3 rounded-xl border border-line p-2 text-sm"><span className="min-w-0 truncate">{file.name}</span><button type="button" aria-label={`Remove ${file.name}`} onClick={() => setFiles(old => old.filter((_, i) => i !== index))}><X className="size-4"/></button></div>)}
+        <div className="grid gap-3 rounded-xl border border-dashed border-line bg-surface p-4" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); addFiles(Array.from(e.dataTransfer.files)); }}><label className="grid cursor-pointer justify-items-center gap-2 rounded-lg p-4 text-center focus-within:ring-2 focus-within:ring-blue-500"><UploadCloud className="size-8 text-muted"/><span className="text-sm font-medium">Drag and drop files here</span><span className="text-xs text-muted">Screenshot, photo or supporting document</span><span className="rounded-lg border border-line px-4 py-2 text-sm">Browse files</span><span className="text-xs text-muted">PNG, JPEG, WebP or PDF · up to 3 files, 3 MB total</span><input type="file" aria-label="Browse attachments" className="sr-only" multiple accept={ACCEPTED_ATTACHMENT_TYPES.join(",")} onChange={e => { addFiles(Array.from(e.target.files || [])); e.target.value = ""; }} /></label>
+        {files.length > 0 && <div className="grid gap-3">{files.map((file, index) => <AttachmentPreview key={`${file.name}-${file.size}-${file.lastModified}`} file={file} remove={()=>setFiles(old=>old.filter((_,i)=>i!==index))}/>)}</div>}
+        <p className="text-xs text-muted" aria-live="polite">{files.length} of {MAX_ATTACHMENTS} files attached · Click a screenshot to enlarge.</p></div>
         <p className="text-xs text-muted">Please do not include passwords or confidential patient information.</p>
       </section>
       {notice && <p role="alert" className="text-sm text-bad">{notice}</p>}

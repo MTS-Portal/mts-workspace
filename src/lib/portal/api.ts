@@ -7,6 +7,8 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, type Sql } from "@/lib/db";
 import { storeSlug } from "./format";
 import { ticketViewClause } from "./ticket-views";
+import { summarizeIntake } from "./smart-ticket-ai";
+import { validateContact, validateIntakeDetails, intakeDetailLines, intakeDetailTags } from "./smart-ticket-fields";
 import { classifyIntake, needsDevice, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, ACCEPTED_ATTACHMENT_TYPES, type SmartAttachment, type SmartIntake } from "./smart-ticket";
 import { suggestIntakeRouting } from "./routing";
 import { deleteOrderRecords, importDeskOrders, pushBillingAddress, pushOrder, pushProduct, refreshCustomerCatalog, alignCatalog, syncBillingAddress, syncCommerce } from "./zendesk-commerce";
@@ -6283,7 +6285,7 @@ function parseSmartIntake(input: unknown): SmartIntake | null {
     if (!valid) throw new Error("An attachment does not match its declared file type.");
     return { name, type, content };
   });
-  return { category: triage.category.id, impact: triage.impact.id, callback: str(raw.callback, 60), device: needsDevice(triage.category.id) ? str(raw.device, 120) : "", attachments };
+  return { category: triage.category.id, impact: triage.impact.id, callback: str(raw.callback, 60), device: needsDevice(triage.category.id) ? str(raw.device, 120) : "", attachments, contact: validateContact(raw.contact), details: validateIntakeDetails(triage.category.id, raw.details) };
 }
 
 function smartGroup(route: string): number | undefined {
@@ -6371,7 +6373,7 @@ export const submitPortalTicket = createServerFn({ method: "POST" })
       .map(([key, value]) => `${labels.get(key) || key}: ${value}`);
     const priority = triage?.priority || (["low", "normal", "high", "urgent"].includes(data.severity) ? data.severity : "normal");
     const ticketType = triage?.type || (["question", "incident", "problem", "task"].includes(data.fields.tickettype || "") ? data.fields.tickettype : "");
-    const tags = triage?.tags ?? ["portal", "customer"];
+    const tags = triage ? [...triage.tags, ...intakeDetailTags(triage.category.id, data.smart?.details || {})] : ["portal", "customer"];
     const org = orgId ? (await sql<Row>`select name from organizations where id = ${orgId}`)[0] : undefined;
     const facility = org ? s(org, "name") : s(row, "business_name");
     const smartDetails: string[] = [];
@@ -6379,9 +6381,14 @@ export const submitPortalTicket = createServerFn({ method: "POST" })
     if (triage && data.smart) {
       const suggestion = await suggestIntakeRouting(sql, { category: triage.category.rule || triage.category.label, subject: data.subject, description: data.body, facilityGroup: facility }).catch(() => null);
       smartDetails.push(`Issue category: ${triage.category.label}`, `Business impact: ${triage.impact.label}`, `Suggested department: ${triage.category.route.replaceAll("_", " ")}`);
-      if (facility) smartDetails.push(`Company / Facility: ${facility}`);
-      if (data.smart.callback) smartDetails.push(`Callback number: ${data.smart.callback}`);
-      if (data.smart.device) smartDetails.push(`Device: ${data.smart.device}`);
+      if (facility) smartDetails.push(`Account organization: ${facility}`);
+      const contact = data.smart.contact;
+      smartDetails.push(`Full name: ${contact.name}`, `Work email: ${contact.email}`, `Company / Facility: ${contact.facility}`, `Callback number: ${contact.callback}`);
+      if (data.smart.device) smartDetails.push(`Computer name or MTS sticker number: ${data.smart.device}`);
+      smartDetails.push(...intakeDetailLines(triage.category.id, data.smart.details));
+      // AI is advisory; the deterministic impact priority and verified group mapping remain authoritative.
+      const ai = await summarizeIntake({category:triage.category.id, impact:triage.impact.id, subject:data.subject, description:data.body});
+      if (ai) { smartDetails.push(`AI summary: ${ai.summary}`, `AI routing suggestion: ${ai.route}`); tags.push(`ai_route_${ai.route}`); }
       if (suggestion?.category) smartDetails.push(`Routing classification: ${suggestion.category}`);
       // Keep native field IDs from the synced catalog only, excluding system fields.
       const customFields = catalog.fields.filter(field => /^\d+$/.test(field.id) && field.visible && !["subject", "description", "priority", "tickettype"].includes(field.key) && (!form || form.fieldIds.includes(field.id)) && (!gate || gate.shown.has(field.id)) && data.fields[field.id])

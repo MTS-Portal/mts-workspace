@@ -1,3 +1,4 @@
+import type { IntakeContact } from "./smart-ticket-fields.ts";
 export const SUPPORT_CATEGORIES = [
   { id: "computer_laptop", label: "Computer / Laptop", route: "onsite", rule: "pc-laptop-hardware" },
   { id: "email_outlook", label: "Email / Outlook", route: "help_desk", rule: "email-outlook-teams" },
@@ -24,7 +25,7 @@ export const MAX_ATTACHMENT_BYTES = 3 * 1024 * 1024;
 export const MAX_ATTACHMENTS = 3;
 export const ACCEPTED_ATTACHMENT_TYPES = ["image/png", "image/jpeg", "image/webp", "application/pdf"] as const;
 export type SmartAttachment = { name: string; type: string; content: string };
-export type SmartIntake = { category: SupportCategory; impact: BusinessImpact; callback: string; device: string; attachments: SmartAttachment[] };
+export type SmartIntake = { category: SupportCategory; impact: BusinessImpact; callback: string; device: string; attachments: SmartAttachment[]; contact: IntakeContact; details: Record<string,string> };
 export function classifyIntake(categoryId: unknown, impactId: unknown) {
   const category = SUPPORT_CATEGORIES.find(c => c.id === categoryId);
   const impact = BUSINESS_IMPACTS.find(i => i.id === impactId);
@@ -33,4 +34,4 @@ export function classifyIntake(categoryId: unknown, impactId: unknown) {
   const type = category.id === "new_employee" || category.id === "equipment_request" ? "task" : "incident";
   return { category, impact, priority, type, tags: ["portal", "customer", "smart_intake", `issue_${category.id}`, `impact_${impact.id}`, `route_${category.route}`, ...(priority === "urgent" ? ["critical_escalation"] : [])] };
 }
-export function needsDevice(category: string) { return category === "computer_laptop" || category === "printer_scanner"; }
+export function needsDevice(category: string) { return SUPPORT_CATEGORIES.some(item => item.id === category); }
